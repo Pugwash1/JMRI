@@ -278,6 +278,11 @@
                 <li></li>
             </ul>
 
+        <h4>Dietz Modellbahntechnik</h4>
+            <ul>
+                <li>added Sound module micro IS4</li>
+            </ul>
+
         <h4>Digikeijs (Digirails)</h4>
             <ul>
                 <li></li>
@@ -531,13 +536,18 @@
    <h3>Internationalization</h3>
         <a id="I18N" name="I18N"></a>
         <ul>
-            <li></li>
+            <li>Many improvements to the German translation.</li>
         </ul>
 
     <h3>Layout Editor</h3>
         <a id="LE" name="LE"></a>
         <ul>
             <li></li>
+            <li>ormally, Layout Editor turnouts in INCONSISTENT state are indicated
+                by NOT drawing both legs of the turnout, instead of showing just one
+                as for CLOSED and THROWN.  There's a new option 'Show X When INCONSISTENT'
+                in the turnout's contextual menu that will make the INCONSISTENT state
+                more visible.</li>
         </ul>
 
         <h4>NX - Entry/Exit Tool</h4>
@@ -705,6 +715,8 @@
         <a id="WA" name="WA"></a>
         <ul>
             <li></li>
+            <li>Layout Editor has a turnout option to "Show X When Inconsistent".
+                This will now also show when displaying the panel via the web.</li>
         </ul>
 
    <h3>Web Server</h3>
@@ -814,5 +826,7 @@
                 end bumper. It follows the panel where the track goes on.
                 Placing a train where two panels draw the same way into a
                 Block no longer says it could be in more than one place.</li>
+            <li>To prevent issues when uploading roster entries, roster
+                XML files will no longer process XInclude directives.</li>
         </ul>
 
