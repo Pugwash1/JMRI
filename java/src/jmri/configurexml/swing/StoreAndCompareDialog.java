@@ -31,12 +31,14 @@ public class StoreAndCompareDialog {
     public static JmriJFrame getTopFrame() {
         for ( JmriJFrame f: jmri.util.JmriJFrame.getFrameList()) {
             if (f.isActive()) {
+                log.info("First Active[{}]",f.getTitle());
                 return f;
             }
         }
         // Fallback: return the first visible frame if none has OS focus
         for ( JmriJFrame f: jmri.util.JmriJFrame.getFrameList()) {
             if (f.isVisible()) {
+                log.info("First Visible{{}]",f.getTitle());
                 return f;
             }
         }

@@ -4262,7 +4262,7 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
                         return("NA");
                     }
                 case CURRENTSIGNAL_COLUMN_U:
-                    if (at.getAutoRun()) {
+                    if (at.getAutoRun() && at.getAutoActiveTrain()!=null) {
                         return(at.getAutoActiveTrain().getCurrentSignalUserName());
                     } else {
                         return("NA");

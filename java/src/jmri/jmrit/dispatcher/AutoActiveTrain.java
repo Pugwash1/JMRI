@@ -1722,7 +1722,7 @@ public class AutoActiveTrain implements ThrottleListener {
      * @return true to hold it until the train is clear of it
      */
     private static boolean holdUntilClear(Block b) {
-        return b.getSensor() == null || b.getLengthMm() > 0.0f;
+        return b.getSensor() == null; // || b.getLengthMm() > 0.0f; 
     }
 
     /**
