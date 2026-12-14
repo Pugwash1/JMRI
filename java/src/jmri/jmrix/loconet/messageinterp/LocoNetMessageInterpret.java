@@ -2707,9 +2707,9 @@ public class LocoNetMessageInterpret {
 
     private static String interpretOpcSwAck(LocoNetMessage l, String turnoutPrefix) {
         int sw2 = l.getElement(2);
-        if ((sw2 & 0x40) == 0x40) {
-            return "";
-        }
+//        if ((sw2 & 0x40) == 0x40) {
+//            return "";
+//        }
         // get system and user names
         String turnoutUserName = "";
 
@@ -2730,6 +2730,10 @@ public class LocoNetMessageInterpret {
         String pointsDirection = ((sw2 & LnConstants.OPC_SW_ACK_CLOSED) != 0
                 ? Bundle.getMessage("LN_MSG_SW_POS_CLOSED")
                 : Bundle.getMessage("LN_MSG_SW_POS_THROWN"));
+        if ((sw2 & 0x40) == 0x40) {
+            pointsDirection=pointsDirection+" Bit 40 ON'";
+        }
+
         String outputState = (((sw2 & LnConstants.OPC_SW_ACK_OUTPUT) != 0)
                 ? Bundle.getMessage("LN_MSG_SENSOR_SW_OUTPUT_STATE_ON")
                 : Bundle.getMessage("LN_MSG_SENSOR_SW_OUTPUT_STATE_OFF"));
@@ -2907,9 +2911,9 @@ public class LocoNetMessageInterpret {
     private static String interpretOpcSwReq(LocoNetMessage l, String turnoutPrefix) {
         int sw1 = l.getElement(1);
         int sw2 = l.getElement(2);
-        if ((sw2 & 0x40) == 0x40) {
-            return "";
-        }
+        //if ((sw2 & 0x40) == 0x40) {
+        //    return "";
+        //}
 
         if ((!(((sw2 & 0xCF) == 0x0F) && ((sw1 & 0xFC) == 0x78)))
                 && (!(((sw2 & 0xCF) == 0x07) && ((sw1 & 0xFC) == 0x78)))) {
@@ -2935,6 +2939,9 @@ public class LocoNetMessageInterpret {
             String pointsDirection = ((sw2 & LnConstants.OPC_SW_ACK_CLOSED) != 0
                     ? Bundle.getMessage("LN_MSG_SW_POS_CLOSED")
                     : Bundle.getMessage("LN_MSG_SW_POS_THROWN"));
+            if ((sw2 & 0x40) == 0x40) {
+                pointsDirection=pointsDirection+" Bit 40 ON'";
+            }
             String outputState = ((sw2 & LnConstants.OPC_SW_ACK_OUTPUT) != 0
                     ? Bundle.getMessage("LN_MSG_SW_OUTPUT_STATE_ON")
                     : Bundle.getMessage("LN_MSG_SW_OUTPUT_STATE_OFF"));
