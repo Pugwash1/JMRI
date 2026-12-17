@@ -1879,10 +1879,6 @@
             <url>https://jitpack.io</url>
         </repository>
         <repository>
-            <id>mvnrepository.com</id>
-            <url>https://repo1.maven.org/maven2/</url>
-        </repository>
-        <repository>
             <id>jogamp-remote</id>
             <name>jogamp test mirror</name>
             <url>https://jogamp.org/deployment/maven/</url>
