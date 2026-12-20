@@ -268,7 +268,9 @@ public class AutoTurnouts {
                 // note turnouts for turntables are added to the list in getTurnoutList
                 turnoutList = connection.getTurnoutList(curBlock, prevBlock, nextBlock, true);
             } else {
-                turnoutList = standingBlockTurnouts(connection, s, direction, curBlock, nextBlock);
+                log.info("No Previous Block");
+                turnoutList = new ArrayList<>();
+                //turnoutList = standingBlockTurnouts(connection, s, direction, curBlock, nextBlock);
             }
             // loop over turnouts checking and optionally setting turnouts
             for (int i = 0; i < turnoutList.size(); i++) {
