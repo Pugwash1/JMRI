@@ -102,6 +102,11 @@ public class AutoTrainAction {
             for (int i = 0; i < tsaList.size(); i++) {
                 TransitSectionAction tsa = tsaList.get(i);
                 // add to list if not already there
+                if (!(tsa.getActiveDirection() == TransitSectionAction.ACTIONDIRECTIONBOTH
+                        || _activeTrain.isTransitReversed() && tsa.getActiveDirection() == TransitSectionAction.ACTIONDIRECTIONFWD
+                        || !_activeTrain.isTransitReversed() && tsa.getActiveDirection() == TransitSectionAction.ACTIONDIRECTIONREV)) {
+                            continue;
+                }
                 boolean found = false;
                 for (int j = 0; j < _activeActionList.size(); j++) {
                     if (_activeActionList.get(j) == tsa) {

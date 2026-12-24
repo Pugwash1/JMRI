@@ -80,6 +80,11 @@ public class TransitSectionAction {
     public static final int LOCOADDRESSTYPENUMBER = 2;
     public static final int LOCOADDRESSTYPECURRENT = 3;
 
+    // for transit direction
+    public static final int ACTIONDIRECTIONBOTH = 0;
+    public static final int ACTIONDIRECTIONFWD = 1;
+    public static final int ACTIONDIRECTIONREV = 2;
+
     /**
      * Create a TransitSectionAction.
      *
@@ -132,7 +137,8 @@ public class TransitSectionAction {
      * @param sWhat     typically a readable description of what or data such as TrainInfo File Name
      * @param sWhat2    typically a second string parameter for the action such as DCCAddress or roster entry.
      */
-    public TransitSectionAction(int when, int what, int dataWhen, int dataWhat1, int dataWhat2, String sWhen, String sWhat, String sWhat2) {
+    public TransitSectionAction(int when, int what, int dataWhen, int dataWhat1, int dataWhat2,
+            String sWhen, String sWhat, String sWhat2, int iDirection) {
         mWhen = when;
         mWhat = what;
         mDataWhen = dataWhen;
@@ -141,6 +147,7 @@ public class TransitSectionAction {
         mStringWhen = sWhen;
         mStringWhat = sWhat;
         mStringWhat2 = sWhat2;
+        mActiveDirection = iDirection;
     }
 
 
@@ -156,6 +163,7 @@ public class TransitSectionAction {
     private String mStringWhat = "";
     private String mStringWhat2 = "";
     private Object threadObject;
+    private int mActiveDirection = 0;
 
     /*
      * Access methods
@@ -244,6 +252,14 @@ public class TransitSectionAction {
 
     public void setStringWhat2(String s) {
         mStringWhat2 = s;
+    }
+
+    public int getActiveDirection() {
+        return mActiveDirection;
+    }
+
+    public void setActiveDirection(int i) {
+        mActiveDirection = i;
     }
 
     /*

@@ -1536,6 +1536,7 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
     private JmriJFrame addEditActionFrame = null;
     private TransitSectionAction curTSA = null;
     private final JComboBox<String> whenBox = new JComboBox<>();
+    private final JComboBox<String> activeDirectionCombo  = new JComboBox<>();
     private final NamedBeanComboBox<Sensor> whenSensorComboBox = new NamedBeanComboBox<>(
         InstanceManager.getDefault(SensorManager.class), null, DisplayOptions.DISPLAYNAME);
     private final JSpinner whenDataSpinnerFloat = new JSpinner(new SpinnerNumberModel(
@@ -1591,6 +1592,11 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
             panelx.setLayout(new BoxLayout(panelx, BoxLayout.Y_AXIS));
             JPanel panel1 = new JPanel();
             panel1.setLayout(new FlowLayout());
+            panel1.add(new JLabel(rbx.getString("TransitDirection")));
+            initializeActiveDirectionBox();
+            JComboBoxUtil.setupComboBoxMaxRows(activeDirectionCombo);
+            panel1.add(activeDirectionCombo);
+            whenBox.setToolTipText(rbx.getString("WhenBoxTip"));
             panel1.add(new JLabel(rbx.getString("WhenText")));
             initializeWhenBox();
             JComboBoxUtil.setupComboBoxMaxRows(whenBox);
@@ -1786,6 +1792,7 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
             tWhatData1 = curTSA.getDataWhat1();
             tWhat = curTSA.getWhatCode();
             tWhen = curTSA.getWhenCode();
+            tActiveDirection = curTSA.getActiveDirection();
             tWhenData =  curTSA.getDataWhen();
             tWhatData2 = curTSA.getDataWhat2();
             whatStringField.setText(tWhatString);
@@ -1796,6 +1803,7 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
             locoAddress.setText(curTSA.getStringWhat2());
             panelLoadTrainInfo.setVisible(false);
             log.debug("setWhen called for edit of action, editmode = {}", editActionMode);
+            activeDirectionCombo.setSelectedItem(getActiveDirectionText(curTSA.getActiveDirection()));
             whenBox.setSelectedItem(getWhenMenuText(curTSA.getWhenCode()));
             // setWhen(curTSA.getWhenCode()) and setWhat(idem) are set via whenBox and whatBox
             whatBox.setSelectedItem(getWhatMenuText(curTSA.getWhatCode()));
@@ -2113,6 +2121,7 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
     private int tWhatData2 = 0;
     private String tWhatString = "";
     private String tWhatString2 = "";
+    private int tActiveDirection = 0;
 
     /**
      * Handle button presses in Add/Edit Transit Action window.
@@ -2124,7 +2133,8 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
             return;
         }
         // entered data is OK, create a special action
-        curTSA = new TransitSectionAction(tWhen, tWhat, tWhenData, tWhatData1, tWhatData2, tWhenString, tWhatString, tWhatString2);
+        curTSA = new TransitSectionAction(tWhen, tWhat, tWhenData, tWhatData1, tWhatData2, tWhenString,
+                tWhatString, tWhatString2, tActiveDirection);
         List<TransitSectionAction> list = action.get(activeRow);
         list.add(curTSA);
         actionTableModel.fireTableDataChanged();
@@ -2134,7 +2144,7 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
     }
 
     private void updateActionPressed(ActionEvent e) {
-        if ((!validateWhenData()) || (!validateWhatData())) {
+        if (!validateActiveDirection() || !validateWhenData() || !validateWhatData()) {
             return;
         }
         // entered data is OK, update the current special action
@@ -2146,6 +2156,7 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
         curTSA.setStringWhen(tWhenString);
         curTSA.setStringWhat(tWhatString);
         curTSA.setStringWhat2(tWhatString2);
+        curTSA.setActiveDirection(tActiveDirection);
         actionTableModel.fireTableDataChanged();
         addEditActionFrame.setVisible(false);
         addEditActionFrame.dispose();
@@ -2156,6 +2167,11 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
         addEditActionFrame.setVisible(false);
         addEditActionFrame.dispose();
         addEditActionFrame = null;
+    }
+
+    private boolean validateActiveDirection() {
+        tActiveDirection = getActiveDirectionCode((String)activeDirectionCombo.getSelectedItem());
+        return true;
     }
 
     private boolean validateWhenData() {
@@ -2374,6 +2390,26 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
         }
     }
 
+    private void initializeActiveDirectionBox() {
+        activeDirectionCombo.removeAllItems();
+        activeDirectionCombo.addItem(rbx.getString("Both"));
+        activeDirectionCombo.addItem(rbx.getString("Forward"));
+        activeDirectionCombo.addItem(rbx.getString("Reverse"));
+    }
+
+    private String getActiveDirectionText(int i) {
+        switch (i) {
+            case TransitSectionAction.ACTIONDIRECTIONBOTH:
+                return rbx.getString("Both");
+            case TransitSectionAction.ACTIONDIRECTIONFWD:
+                return rbx.getString("Forward");
+            case TransitSectionAction.ACTIONDIRECTIONREV:
+                return rbx.getString("Reverse");
+            default:
+                log.warn("Unhandled transit section when code: {}", i);
+                return rbx.getString("Both");
+        }
+    }
     private String getWhenMenuText(int i) {
         switch (i) {
             case TransitSectionAction.ENTRY:
@@ -2436,6 +2472,19 @@ public class TransitTableAction extends AbstractTableAction<Transit> {
             return TransitSectionAction.PRESTARTACTION;
         }
         return TransitSectionAction.SELECTWHEN;
+    }
+
+    private int getActiveDirectionCode(String s) {
+        if (s.equals(rbx.getString("Both"))) {
+            return TransitSectionAction.ACTIONDIRECTIONBOTH;
+        }
+        if (s.equals(rbx.getString("Forward"))) {
+            return TransitSectionAction.ACTIONDIRECTIONFWD;
+        }
+        if (s.equals(rbx.getString("Reverse"))) {
+            return TransitSectionAction.ACTIONDIRECTIONREV;
+        }
+        return TransitSectionAction.ACTIONDIRECTIONBOTH;
     }
 
     private void initializeWhatBox(int code) {

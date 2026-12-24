@@ -26,7 +26,7 @@ public class TransitActionTextTest {
 
     private static TransitSectionAction act(int when, int what, int dataWhen, int d1, int d2,
             String sWhen, String sWhat, String sWhat2) {
-        return new TransitSectionAction(when, what, dataWhen, d1, d2, sWhen, sWhat, sWhat2);
+        return new TransitSectionAction(when, what, dataWhen, d1, d2, sWhen, sWhat, sWhat2, 0);
     }
 
     @Test

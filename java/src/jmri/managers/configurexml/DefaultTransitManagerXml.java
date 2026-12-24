@@ -103,6 +103,7 @@ public class DefaultTransitManagerXml extends jmri.managers.configurexml.Abstrac
                                     tsaElem.setAttribute("whatdata2", Integer.toString(tsa.getDataWhat2()));
                                     tsaElem.setAttribute("whatstring", tsa.getStringWhat());
                                     tsaElem.setAttribute("whatstring2", tsa.getStringWhat2());
+                                    tsaElem.setAttribute("activedirection", Integer.toString(tsa.getActiveDirection()));
                                     tsElem.addContent(tsaElem);
                                 }
                             }
@@ -227,20 +228,24 @@ public class DefaultTransitManagerXml extends jmri.managers.configurexml.Abstrac
                     int tWhatData2 = 0;
                     String tWhatString = elemx.getAttribute("whatstring").getValue();
                     String tWhatString2 = "";
+                    int tActiveDirection = 0;
                     if (elemx.getAttribute("whatstring2") != null) {
                         tWhatString2=elemx.getAttribute("whatstring2").getValue();
                     }
-                    try {
+                   try {
                         tWhen = elemx.getAttribute("whencode").getIntValue();
                         tWhat = elemx.getAttribute("whatcode").getIntValue();
                         tWhenData = elemx.getAttribute("whendata").getIntValue();
                         tWhatData1 = elemx.getAttribute("whatdata1").getIntValue();
                         tWhatData2 = elemx.getAttribute("whatdata2").getIntValue();
+                        if (elemx.getAttribute("activedirection") != null) {
+                            tActiveDirection=elemx.getAttribute("activedirection").getIntValue();
+                        }
                     } catch (DataConversionException e) {
                         log.error("Data Conversion Exception when loading transit section action - ", e);
                     }
                     TransitSectionAction tsa = new TransitSectionAction(tWhen, tWhat, tWhenData,
-                            tWhatData1, tWhatData2, tWhenString, tWhatString, tWhatString2);
+                            tWhatData1, tWhatData2, tWhenString, tWhatString, tWhatString2, tActiveDirection);
                     ts.addAction(tsa);
                 }
             }

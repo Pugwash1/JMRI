@@ -305,7 +305,7 @@ public final class TransitActionText {
     public static TransitSectionAction copy(@Nonnull TransitSectionAction tsa) {
         return new TransitSectionAction(tsa.getWhenCode(), tsa.getWhatCode(), tsa.getDataWhen(),
                 tsa.getDataWhat1(), tsa.getDataWhat2(), tsa.getStringWhen(), tsa.getStringWhat(),
-                tsa.getStringWhat2());
+                tsa.getStringWhat2(), tsa.getActiveDirection());
     }
 
     /**
