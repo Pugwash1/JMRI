@@ -114,7 +114,7 @@ public class TransitTableActionTest extends AbstractTableActionBase<Transit> {
         section.addBlock(block);
         TransitSection ts = new TransitSection(section, 1, Section.FORWARD);
         ts.addAction(new TransitSectionAction(TransitSectionAction.ENTRY, TransitSectionAction.LOADTRAININFO,
-                -1, -1, -1, "", "first.xml", ""));
+                -1, -1, -1, "", "first.xml", "",0));
         t.addTransitSection(ts);
         return t;
     }

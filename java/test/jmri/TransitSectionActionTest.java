@@ -44,7 +44,7 @@ public class TransitSectionActionTest {
 
     @Test
     public void testCopyHasTheSameDataAndIsItsOwn() {
-        TransitSectionAction t = new TransitSectionAction(4, 5, 6, 7, 8, "a", "b", "c");
+        TransitSectionAction t = new TransitSectionAction(4, 5, 6, 7, 8, "a", "b", "c",0);
         t.setDataWhat1Float(1.5f);
         t.setDataWhat2Float(2.5f);
         t.setWaitingForBlock(true);

@@ -160,7 +160,7 @@ public class TransitSectionAction {
      */
     public TransitSectionAction(TransitSectionAction other) {
         this(other.mWhen, other.mWhat, other.mDataWhen, other.mDataWhat1, other.mDataWhat2,
-                other.mStringWhen, other.mStringWhat, other.mStringWhat2);
+                other.mStringWhen, other.mStringWhat, other.mStringWhat2, other.mActiveDirection);
         mDataWhat1Float = other.mDataWhat1Float;
         mDataWhat2Float = other.mDataWhat2Float;
     }
