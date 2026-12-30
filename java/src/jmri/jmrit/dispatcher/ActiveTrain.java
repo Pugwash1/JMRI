@@ -116,7 +116,7 @@ import jmri.util.LoggingUtil;
  *
  * @author Dave Duchamp Copyright (C) 2008-2011
  */
-public class ActiveTrain implements PropertyChangeProvider {
+public class ActiveTrain implements PropertyChangeProvider, jmri.BlockHolders.HolderForTrain {
 
     private static final jmri.NamedBean.DisplayOptions USERSYS = jmri.NamedBean.DisplayOptions.USERNAME_SYSTEMNAME;
 
@@ -539,6 +539,17 @@ public class ActiveTrain implements PropertyChangeProvider {
     }
 
     /**
+     * {@inheritDoc}
+     * <p>
+     * A Section stays allocated to its train for a while after the train is
+     * done or terminated, until it is released.
+     */
+    @Override
+    public boolean isHolderFor(@Nonnull TrainRecord train) {
+        return train == trainRecord;
+    }
+
+    /**
      * Give this Active Train its record, and record in it the Train Detection
      * and Max Train Length entered for this train. They are recorded again
      * whenever they are changed.
@@ -554,26 +565,31 @@ public class ActiveTrain implements PropertyChangeProvider {
     /**
      * Tell this train's record the Blocks of the Sections allocated to it,
      * and whether the train is kept to them: it is while Dispatcher runs it
-     * automatically, and not once it is done or terminated, or driven by a
-     * person.
+     * automatically, and not once it is done or being terminated, or driven
+     * by a person. Worked out on the layout thread (Swing thread), as things
+     * are when it is told, so that of two changes made on two threads the
+     * record isn't left with the earlier.
      */
     private void reserveInTrainRecord() {
         TrainRecord record = trainRecord;
         if (record == null) {
             return;
         }
+        if (jmri.util.ThreadingUtil.isLayoutThread()) {
+            reserveIn(record);
+        } else {
+            jmri.util.ThreadingUtil.runOnLayoutEventually(() -> reserveIn(record));
+        }
+    }
+
+    private void reserveIn(TrainRecord record) {
         java.util.Set<Block> blocks = new java.util.HashSet<>();
         if (mMode != TERMINATED && mStatus != DONE) {
             for (AllocatedSection as : mAllocatedSections) {
                 blocks.addAll(as.getSection().getBlockList());
             }
         }
-        boolean kept = mMode == AUTOMATIC && mStatus != DONE;
-        if (jmri.util.ThreadingUtil.isLayoutThread()) {
-            record.setReservedBlocks(blocks, kept);
-        } else {
-            jmri.util.ThreadingUtil.runOnLayoutEventually(() -> record.setReservedBlocks(blocks, kept));
-        }
+        record.setReservedBlocks(blocks, mMode == AUTOMATIC && mStatus != DONE && !mTerminating);
     }
 
     /**
@@ -1852,10 +1868,13 @@ public class ActiveTrain implements PropertyChangeProvider {
     /**
      * Mark this train as being terminated. Block changes in its Sections that
      * are still waiting to be handled are dropped from now on, as its Sections
-     * are about to be released.
+     * are about to be released. Its record says at once that it isn't kept to
+     * them any more, so that it is taken for a manual train, holding the track
+     * it still needs, before any of them is released to another train.
      */
     protected void setTerminating() {
         mTerminating = true;
+        reserveInTrainRecord();
     }
 
     /**
@@ -1903,6 +1922,12 @@ public class ActiveTrain implements PropertyChangeProvider {
         deleteAdHocTransit(mTransit);
     }
 
+    /*
+     * Deleting tells the combo boxes that list Transits and Sections, on the
+     * layout thread (Swing thread), and waits for it. A trip can end on the
+     * thread that handles the train's Block changes, holding a lock of the train
+     * that the layout thread may be waiting for: so nothing waits here.
+     */
     private void deleteAdHocTransit(Transit sysname) {
         Transit adht = sysname;
         if (adht != null && adht.getTransitType() == TransitType.DYNAMICADHOC) {
@@ -1912,10 +1937,12 @@ public class ActiveTrain implements PropertyChangeProvider {
                     tmpSecs.add(ts.getSection());
                 }
             }
-            InstanceManager.getDefault(jmri.TransitManager.class).deleteTransit(adht);
-            for (Section ts : tmpSecs) {
-                InstanceManager.getDefault(jmri.SectionManager.class).deleteSection(ts);
-            }
+            DispatcherFrame.onLayoutThreadWithoutWaiting(() -> {
+                InstanceManager.getDefault(jmri.TransitManager.class).deleteTransit(adht);
+                for (Section ts : tmpSecs) {
+                    InstanceManager.getDefault(jmri.SectionManager.class).deleteSection(ts);
+                }
+            });
         }
     }
 

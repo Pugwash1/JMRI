@@ -190,19 +190,25 @@ public class AutoActiveTrain implements ThrottleListener {
     }
 
     public synchronized void setTargetSpeedByPass(float speed) {
-        _autoEngineer.setTargetSpeed(-1.0f,speed);
+        runAt(-1.0f, speed);
     }
 
     public synchronized void setTargetSpeedByPass(float distance, float speed) {
         if (distance < 0.0f) {
-            _autoEngineer.setTargetSpeed(speed);
+            runAt(speed);
         } else {
-            _autoEngineer.setTargetSpeed(distance, speed);
+            runAt(distance, speed);
         }
     }
 
     public synchronized void setSpeedImmediate(float speed) {
         _autoEngineer.setSpeedImmediate(speed);
+        if (speed > 0.0f) {
+            // an approach to a stop ahead goes on from the new speed
+            approachStopAhead(-1.0f, null, null, "speed set");
+        } else {
+            forgetStopAhead();
+        }
     }
 
     public synchronized void setTargetSpeed(float speed) {
@@ -216,7 +222,7 @@ public class AutoActiveTrain implements ThrottleListener {
             }
         }
         noteStartFromStand(speed);
-        _autoEngineer.setTargetSpeed(speed);
+        runAt(speed);
     }
 
     public synchronized void setTargetSpeed(float distance, float speed) {
@@ -227,7 +233,39 @@ public class AutoActiveTrain implements ThrottleListener {
                 return;
         }
         noteStartFromStand(speed);
-        _autoEngineer.setTargetSpeed(distance, speed);
+        runAt(distance, speed);
+    }
+
+    /**
+     * Have the engineer run the train at a speed, as its signals, its
+     * allocations or an action ask. A train approaching a stop ahead keeps to
+     * the speed as a limit, and goes on approaching.
+     *
+     * @param speed the speed, as the engineer takes it
+     */
+    private synchronized void runAt(float speed) {
+        if (!heldByApproach(speed)) {
+            _autoEngineer.setTargetSpeed(speed);
+        }
+    }
+
+    private synchronized void runAt(float distance, float speed) {
+        if (!heldByApproach(speed)) {
+            _autoEngineer.setTargetSpeed(distance, speed);
+        }
+    }
+
+    /**
+     * @param speed the speed the train is told to run at
+     * @return true if the train is approaching a stop ahead, which keeps to
+     *         the speed as a limit; false to set the speed
+     */
+    private boolean heldByApproach(float speed) {
+        if (speed > 0.0f) {
+            return approachStopAhead(speed, null, null, "told to run");
+        }
+        forgetStopAhead();
+        return false;
     }
 
     /*
@@ -492,6 +530,64 @@ public class AutoActiveTrain implements ThrottleListener {
     private volatile TrainHeadPosition _trackedHead = null;
     private boolean _trackedHeadAsked = false;
     private volatile boolean _trackedHeadEnded = false;
+
+    /**
+     * Approach each stop by distance at a caution speed, then at a crawl, so
+     * that the train's last fixes before the stop are taken at low speed: a
+     * fix is reported late by its detector's delay, and the train has run on
+     * at its speed for that time. Off by default, when a stop by distance is
+     * one even slowing from the speed the train has as its head enters the
+     * Section it stops in. Used only with Reckon Position in Block and a
+     * speed profile for the direction of travel, and not by a train that
+     * brakes with its decoder's momentum.
+     * <p>
+     * The caution speed is Dispatcher's Stopping Speed; the crawl is the
+     * train's minimum reliable operating speed, or the lowest step of its
+     * speed profile where that isn't set. Where each is reached is placed by
+     * the fixes expected on the way ({@link StopApproach}): the head entering
+     * a Block, or the tail leaving one, in any Section allocated to the
+     * train. The train starts to slow as soon as it must, in whatever Section
+     * its head then is, and each fix on the way plans the rest from where it
+     * puts the head. Until then it runs at the speed it is told to, or, where
+     * it would have to slow from that at once, as when it starts from a stand
+     * near its stop, at the highest speed it can keep for a while. A speed it
+     * is told to run at meanwhile is a limit the approach keeps to. The train
+     * isn't stopped for a place in a Section its head hasn't been seen in: it
+     * holds its crawl until it is. Only a train told to run is taken through
+     * an approach: none is started by one.
+     *
+     * @param on true to approach stops in this way
+     * @since 5.19.4
+     */
+    public void setApproachStops(boolean on) {
+        _approachStops = on;
+        AutoEngineer engineer = _autoEngineer;
+        if (engineer != null) {
+            engineer.followDecoder(on);
+        }
+    }
+
+    /**
+     * @return true if the train is set to approach its stops by distance at
+     *         caution, then at a crawl
+     * @since 5.19.4
+     */
+    public boolean getApproachStops() {
+        return _approachStops;
+    }
+
+    private boolean _approachStops = false;
+    // true while the stop by distance being worked to is in a Section ahead of the head: the train
+    // approaches it, and isn't stopping yet
+    private boolean _stopPlaceAhead = false;
+    // true while the approach to a stop ahead has the train's speed: running below the speed it is told, or slowing
+    private boolean _approachHasSpeed = false;
+    // the speed the approach has the train run at until it must slow, where that is below the speed it is told; else 0
+    private float _approachRunsAt = 0.0f;
+    // changed whenever the wait for the train to begin slowing for a stop ahead is started or dropped
+    private int _approachWait = 0;
+    // the speed the train was told to run at when its approach was last planned
+    private float _approachTold = 0.0f;
 
     /**
      * Allow for the start delay kept in the train's speed profile: after a
@@ -797,17 +893,44 @@ public class AutoActiveTrain implements ThrottleListener {
     /**
      * @param as an Allocated Section
      * @return where train tracking puts the head, from the start of the
-     *         Section, mm; null if it has no figure, or Dispatcher has the
-     *         head in a Block that isn't in the Section
+     *         Section, mm, below 0 before the Section; null if it has no
+     *         figure, or how far the Block Dispatcher has the head in is
+     *         from the Section isn't known
      */
     @CheckForNull
     private Float trackedHeadMm(AllocatedSection as) {
         Float tracked = trackedIntoCurrentBlock();
         Block b = _currentBlock;
-        if (tracked == null || b == null || !as.getSection().containsBlock(b)) {
+        if (tracked == null || b == null) {
             return null;
         }
-        return Math.max(0.0f, as.getActualLength() - as.getLengthRemaining(b)) + tracked;
+        Float blockStartMm = startFromSectionStart(as, b);
+        return blockStartMm == null ? null : blockStartMm + tracked;
+    }
+
+    /**
+     * Find how far the start of a Block is from the start of the Section a
+     * stop by distance is in.
+     *
+     * @param stopping the Allocated Section the train stops in
+     * @param b        a Block of that Section, or of an allocated Section
+     *                 before it
+     * @return the distance, mm, below 0 for a Block before the Section;
+     *         null for a Block that isn't in the allocated Sections up to
+     *         that one, or where a Block on the way has no length, and for
+     *         any Block before the Section unless the train approaches its
+     *         stops from the Sections before
+     */
+    @CheckForNull
+    private Float startFromSectionStart(AllocatedSection stopping, Block b) {
+        if (stopping.getSection().containsBlock(b)) {
+            return Math.max(0.0f, stopping.getActualLength() - stopping.getLengthRemaining(b));
+        }
+        if (!approachesStops()) {
+            return null;
+        }
+        Float farEndMm = farEndFromSectionStart(b, stopping, _activeTrain.getAllocatedSectionList());
+        return (farEndMm == null || b.getLengthMm() <= 0.0f) ? null : farEndMm - b.getLengthMm();
     }
 
     /**
@@ -819,7 +942,7 @@ public class AutoActiveTrain implements ThrottleListener {
      */
     private void trackedFixArrived() {
         AllocatedSection stopping = _distanceStopSection;
-        if (stopping == null || !_stoppingUsingSpeedProfile) {
+        if (stopping == null || !(_stoppingUsingSpeedProfile || _stopPlaceAhead)) {
             return;
         }
         Float headMm = trackedHeadMm(stopping);
@@ -1103,6 +1226,13 @@ public class AutoActiveTrain implements ThrottleListener {
         // get off this thread ASAP, some throttles does not completely initialize
         // until this thread finishes
         jmri.util.ThreadingUtil.runOnLayoutDelayed(() -> {
+            if (_activeTrain.isTerminating()) {
+                // terminated since the throttle was asked for: started now, nothing would stop it
+                log.debug("{}: terminated before it had its throttle", _activeTrain.getTrainName());
+                _throttle = null;
+                InstanceManager.throttleManagerInstance().releaseThrottle(t, this);
+                return;
+            }
             warnOfMomentumOverrun();
             if (_autoEngineer != null) {
                 log.error("Second Trottle for same loco[{}] - ignoring", _address);
@@ -1248,12 +1378,207 @@ public class AutoActiveTrain implements ThrottleListener {
     }
 
     protected void restoreSavedSpeedAndDirection() {
-        _autoEngineer.setTargetSpeed(_savedSpeed);
+        runAt(_savedSpeed);
         _autoEngineer.setIsForward(_savedForward);
     }
 
     protected boolean getSavedDirection() {
         return _savedForward;
+    }
+
+    /**
+     * How much further on than it is reckoned a train's head may be when the
+     * Block ahead shows occupied, as a fraction of the distance reckoned: a
+     * loco may run faster than its speed profile says.
+     */
+    static final float TOO_SOON_FRACTION = 0.3f;
+
+    /**
+     * How much further on than it is reckoned a train's head may be when the
+     * Block ahead shows occupied, in millimetres, on top of
+     * {@link #TOO_SOON_FRACTION}: the detector that reported its head
+     * entering its Block reported late, and the train had run on.
+     */
+    static final float TOO_SOON_MM = 150.0f;
+
+    // the Block ahead that showed occupied before the train could have reached it; null if none
+    private volatile Block _heldForBlockAhead = null;
+    // true if the train was stopped for it, and goes on when it clears
+    private volatile boolean _stoppedForBlockAhead = false;
+    // the Block ahead the operator has had the train taken to be in
+    private volatile Block _takenToBeIn = null;
+    // true if the next Section showed occupied and was left for handleBlockStateChange to make the current one
+    private volatile boolean _nextSectionLeftForBlockAhead = false;
+
+    /**
+     * Whether a train's head can't have reached the end of its Block.
+     *
+     * @param reckonedMm how far into the Block its head is reckoned to be
+     * @param lengthMm   the length of its way through the Block
+     * @return true if it can't, even running {@link #TOO_SOON_FRACTION}
+     *         faster than reckoned and {@link #TOO_SOON_MM} further on; false
+     *         if it may have, or the length isn't known
+     */
+    static boolean isTooSoon(float reckonedMm, float lengthMm) {
+        return lengthMm > 0.0f && reckonedMm * (1.0f + TOO_SOON_FRACTION) + TOO_SOON_MM < lengthMm;
+    }
+
+    /**
+     * Whether the train's next Section showing occupied is left for
+     * {@link #handleBlockStateChange(AllocatedSection, Block, int)} to make
+     * its current Section: with Dispatcher's option Stop for a Block Ahead
+     * Occupied Too Soon, where it is the Block ahead of the train that shows
+     * occupied. That Block's change is handled next, and decides whether it
+     * is this train. Not once the train's head has been taken into the
+     * Section: its Block's change was then handled first.
+     *
+     * @param as the next Section, as allocated
+     * @return true if it is left
+     */
+    private boolean isLeftForBlockAhead(AllocatedSection as) {
+        Block ahead = _nextBlock;
+        Block current = _currentBlock;
+        return isStopForBlockAheadTooSoonOn() && ahead != null && ahead.getState() == Block.OCCUPIED
+                && as.getSection().containsBlock(ahead)
+                && (current == null || !as.getSection().containsBlock(current));
+    }
+
+    // Dispatcher's option Stop for a Block Ahead Occupied Too Soon; off for a train with no Dispatcher
+    private boolean isStopForBlockAheadTooSoonOn() {
+        DispatcherFrame dispatcher = _dispatcher;
+        return dispatcher != null && dispatcher.getStopForBlockAheadTooSoon();
+    }
+
+    /**
+     * The Block ahead shows occupied. With Dispatcher's option Stop for a
+     * Block Ahead Occupied Too Soon, if the train's head, reckoned from the
+     * start of its Block, can't have reached that Block, it is something
+     * else: another train, or a false detection. The train is stopped at
+     * once, as Strict Occupancy Checking stops one, and stays where
+     * Dispatcher has it. It goes on when the Block clears
+     * ({@link #blockAheadCleared(Block)}), or when the operator resumes it
+     * ({@link #resumedByOperator()}). A ghost or dark Block that Dispatcher
+     * holds occupied for a train is never something else.
+     *
+     * @param ahead the Block ahead
+     * @return true if the occupancy is not to be taken as the train's head
+     *         arriving
+     */
+    private boolean stoppedForBlockAheadTooSoon(Block ahead) {
+        if (ahead == _takenToBeIn) {
+            _takenToBeIn = null;
+            return false;
+        }
+        if (GhostHold.isHeld(ahead)) {
+            // a ghost or dark Block: it is Dispatcher that shows it occupied, for the train coming up to it
+            return false;
+        }
+        Block current = _currentBlock;
+        HeadReckoner reckoner = _headReckoner;
+        DccThrottle throttle = _throttle;
+        if (!isStopForBlockAheadTooSoonOn() || current == null || reckoner == null || throttle == null
+                || _autoEngineer == null || !reckoner.isReckoningIn(current, throttle.getIsForward())) {
+            return false; // not asked for, or where its head is in its Block isn't known
+        }
+        float reckoned = reckoner.mmInto(current, throttle.getIsForward());
+        Float tracked = trackedIntoCurrentBlock();
+        if (tracked != null) {
+            reckoned = Math.max(reckoned, tracked);
+        }
+        Block before = _previousBlock;
+        float length = before == null ? current.getLengthMm() : current.getRouteLengthMm(before, ahead);
+        if (!isTooSoon(reckoned, length)) {
+            log.debug("{}: Block {} ahead shows occupied with the train reckoned {} mm into Block {}, {} mm long: its head",
+                    _activeTrain.getTrainName(), ahead.getDisplayName(USERSYS), reckoned,
+                    current.getDisplayName(USERSYS), length);
+            return false;
+        }
+        _heldForBlockAhead = ahead;
+        int status = _activeTrain.getStatus();
+        if (status == ActiveTrain.RUNNING || status == ActiveTrain.WAITING || status == ActiveTrain.WORKING) {
+            log.warn("{}: stopped. Block {} ahead shows occupied with the train reckoned {} mm into Block {}, {} mm long:"
+                    + " it is not this train, or that length or the loco's speed profile is far out."
+                    + " The train goes on if Block {} clears. If it is this train that is in it,"
+                    + " resume it in the Auto Trains window and answer Yes",
+                    _activeTrain.getTrainName(), ahead.getDisplayName(USERSYS), Math.round(reckoned),
+                    current.getDisplayName(USERSYS), Math.round(length), ahead.getDisplayName(USERSYS));
+            _stoppedForBlockAhead = true;
+            saveSpeedAndDirection();
+            setSavedStatus(status);
+            _activeTrain.setStatus(ActiveTrain.STOPPED);
+            setSpeedImmediate(-1); // emergency stop
+        } else {
+            log.warn("{}: Block {} ahead shows occupied with the train reckoned {} mm into Block {}, {} mm long:"
+                    + " not taken as this train entering it",
+                    _activeTrain.getTrainName(), ahead.getDisplayName(USERSYS), Math.round(reckoned),
+                    current.getDisplayName(USERSYS), Math.round(length));
+        }
+        return true;
+    }
+
+    /**
+     * The Block ahead that showed occupied too soon is clear again. A train
+     * stopped for it goes on, as the Resume button in the Auto Trains window
+     * has it, unless it has been resumed, or put to something else, since.
+     *
+     * @param ahead the Block
+     */
+    private void blockAheadCleared(Block ahead) {
+        boolean stopped = _stoppedForBlockAhead;
+        _heldForBlockAhead = null;
+        _stoppedForBlockAhead = false;
+        if (!stopped || _autoEngineer == null || _activeTrain.getStatus() != ActiveTrain.STOPPED) {
+            return;
+        }
+        log.info("{}: Block {} ahead is clear again: the train goes on", _activeTrain.getTrainName(),
+                ahead.getDisplayName(USERSYS));
+        _autoEngineer.setHalt(false);
+        int status = getSavedStatus();
+        _activeTrain.setStatus(status == ActiveTrain.STOPPED ? ActiveTrain.WAITING : status);
+        if (_activeTrain.getStatus() == ActiveTrain.RUNNING || _activeTrain.getStatus() == ActiveTrain.WAITING) {
+            setSpeedBySignal();
+        }
+    }
+
+    /**
+     * Get the Block ahead of the train that showed occupied before the train
+     * could have reached it, and still does. The Auto Trains window asks the
+     * operator about it before the train is resumed.
+     *
+     * @return the Block, or null if there is none
+     * @since 5.19.4
+     */
+    @CheckForNull
+    protected Block getBlockAheadOccupiedTooSoon() {
+        Block ahead = _heldForBlockAhead;
+        return ahead != null && ahead == _nextBlock && ahead.getState() == Block.OCCUPIED ? ahead : null;
+    }
+
+    /**
+     * The operator has resumed the train in the Auto Trains window. If a
+     * Block ahead showed occupied too soon and still does, the operator has
+     * been asked, and has judged that it is this train that is in it: the
+     * train is taken to have entered it.
+     *
+     * @since 5.19.4
+     */
+    protected void resumedByOperator() {
+        Block ahead = getBlockAheadOccupiedTooSoon();
+        _heldForBlockAhead = null;
+        _stoppedForBlockAhead = false;
+        if (ahead == null) {
+            return;
+        }
+        for (AllocatedSection as : _activeTrain.getAllocatedSectionList()) {
+            if (as.getSection().containsBlock(ahead)) {
+                log.info("{}: resumed with Block {} ahead still occupied: taken to be in it", _activeTrain.getTrainName(),
+                        ahead.getDisplayName(USERSYS));
+                _takenToBeIn = ahead;
+                as.addToActiveBlockList(ahead);
+                _activeTrain.queueBlockStateChange(as.new RespondToBlockStateChange(ahead, Block.OCCUPIED, as));
+                return;
+            }
+        }
     }
 
     /**
@@ -1375,6 +1700,8 @@ public class AutoActiveTrain implements ThrottleListener {
             waitingOnAllocation = false;
             setSpeedBySignal();
         }
+        // where the train must stop if no more is allocated to it may have moved on
+        approachStopAhead(-1.0f, null, null, "Section allocated");
     }
 
     /**
@@ -1391,7 +1718,12 @@ public class AutoActiveTrain implements ThrottleListener {
             enteredUnseen(as);
             // Section changed to OCCUPIED - process if expected next Section
             if (as.getSection() == _nextSection) {
-                setNewCurrentSection(as);
+                if (isLeftForBlockAhead(as)) {
+                    // it may not be this train: handleBlockStateChange makes it the current Section if it is
+                    _nextSectionLeftForBlockAhead = true;
+                } else {
+                    setNewCurrentSection(as);
+                }
             }
         } else if (as.getSection().getOccupancy() == Section.UNOCCUPIED) {
             if (as == _currentAllocatedSection) {
@@ -1447,7 +1779,15 @@ public class AutoActiveTrain implements ThrottleListener {
                 _currentBlock = _nextBlock;
                 _nextBlock = b;
             }
+            if (b == _nextBlock && stoppedForBlockAheadTooSoon(b)) {
+                return; // not this train's head: it stays where it is
+            }
             if (b == _nextBlock || _nextBlock == null) {
+                if (_nextSectionLeftForBlockAhead) {
+                    // left by handleSectionOccupancyChange until the train's head was taken to be in the Block
+                    _nextSectionLeftForBlockAhead = false;
+                    setNewCurrentSection(as);
+                }
                 _activeTrain.setCurrentBlock(_currentBlock, b);
                 _currentBlock = b;
                 _stoodIn = null;
@@ -1561,6 +1901,7 @@ public class AutoActiveTrain implements ThrottleListener {
                     // a train stopping beyond a ghost Block ahead runs into it: hold it, as for a train running on
                     checkForGhost();
                 }
+                approachStopAhead(-1.0f, null, null, "head entered a Block");
             } else if (b != _currentBlock) {
                 // check to see if block is ahead of next block.
                 if (_dispatcher.getUseStrictTrainTracking() && isBlockAhead() != null) {
@@ -1579,6 +1920,10 @@ public class AutoActiveTrain implements ThrottleListener {
             log.debug("{}: handleBlockStateChange to UNOCCUPIED - Section {}, Block {}, speed {}", _activeTrain.getTrainName(),
                     as.getSection().getDisplayName(USERSYS), b.getDisplayName(USERSYS),
                     _autoEngineer == null ? "" : getTargetSpeed());
+            if (b == _heldForBlockAhead) {
+                blockAheadCleared(b);
+                return; // the train was never in it: nothing of it has left
+            }
             tailFixForStopByDistance(as, b);
             boolean stoppingBlockCleared = _stoppingByBlockOccupancy && (b == _stoppingBlock);
             if (stoppingBlockCleared
@@ -2842,14 +3187,14 @@ public class AutoActiveTrain implements ThrottleListener {
         if (stopSensor != null) {
             _stoppingUsingSpeedProfile = true;
             rememberStopByDistance(distanceMm, true, fromTail);
-            _autoEngineer.slowOverDistance(atMeasuredSpeed(remainingMm), true);
+            slowOverRestOfStop(remainingMm, true);
             armStopSensor(stopSensor, true);
         } else if (remainingMm <= 0.0f) {
             setStopNow();
         } else {
             _stoppingUsingSpeedProfile = true;
             rememberStopByDistance(distanceMm, false, fromTail);
-            _autoEngineer.slowOverDistance(atMeasuredSpeed(remainingMm), false);
+            slowOverRestOfStop(remainingMm, false);
         }
         startWaitForTrainToStop(task);
         return true;
@@ -2941,6 +3286,10 @@ public class AutoActiveTrain implements ThrottleListener {
         _distanceStopSection = null;
         _distanceStopMm = 0.0f;
         _distanceStopToMinimum = false;
+        _stopPlaceAhead = false;
+        _approachHasSpeed = false;
+        _approachRunsAt = 0.0f;
+        _approachWait++;
     }
 
     /**
@@ -2980,7 +3329,7 @@ public class AutoActiveTrain implements ThrottleListener {
      */
     private void tailFixForStopByDistance(AllocatedSection as, Block b) {
         AllocatedSection stopping = _distanceStopSection;
-        if (stopping == null || !_stoppingUsingSpeedProfile || _currentBlock == null
+        if (stopping == null || !(_stoppingUsingSpeedProfile || _stopPlaceAhead) || _currentBlock == null
                 || _activeTrain.getTrainDetection() == TrainDetection.TRAINDETECTION_HEADONLY) {
             return;
         }
@@ -2995,9 +3344,8 @@ public class AutoActiveTrain implements ThrottleListener {
         }
         float headMm = farEndMm + trainMm + ranOnSinceTailLeft(b);
         // the head must be in the Block the head detector says it is in
-        float blockStartMm = stopping.getActualLength() - stopping.getLengthRemaining(_currentBlock);
-        if (!stopping.getSection().containsBlock(_currentBlock)
-                || headMm < blockStartMm || headMm > blockStartMm + getBlockLength(_currentBlock)) {
+        Float blockStartMm = startFromSectionStart(stopping, _currentBlock);
+        if (blockStartMm == null || headMm < blockStartMm || headMm > blockStartMm + getBlockLength(_currentBlock)) {
             log.debug("{}: tail left {}, head would be {}mm into Section {}, not in {}: not used as a fix",
                     _activeTrain.getTrainName(), b.getDisplayName(USERSYS), headMm,
                     stopping.getSection().getDisplayName(USERSYS), _currentBlock.getDisplayName(USERSYS));
@@ -3146,11 +3494,13 @@ public class AutoActiveTrain implements ThrottleListener {
     private boolean tailFixAgrees(AllocatedSection stopping, float headMm, String fix) {
         TrainHeadPosition tracked = _trackedHead;
         Block b = _currentBlock;
-        if (_distanceStopFromTail || tracked == null || b == null || b.getIsGhost()
-                || !stopping.getSection().containsBlock(b)) {
+        if (_distanceStopFromTail || tracked == null || b == null || b.getIsGhost()) {
             return true;
         }
-        float blockStartMm = stopping.getActualLength() - stopping.getLengthRemaining(b);
+        Float blockStartMm = startFromSectionStart(stopping, b);
+        if (blockStartMm == null) {
+            return true;
+        }
         TrainPositionEstimate estimate = tracked.estimate(System.nanoTime());
         if (estimate == null || estimate.getBlock() != b || estimate.isLimitedByBlock()) {
             return true;
@@ -3231,6 +3581,10 @@ public class AutoActiveTrain implements ThrottleListener {
      * @param fix      what put it there, for the log
      */
     private synchronized void planRestOfStop(AllocatedSection stopping, float headMm, String fix) {
+        if (stopping == _distanceStopSection && _stopPlaceAhead) {
+            approachStopAhead(-1.0f, stopping, headMm, fix);
+            return;
+        }
         if (stopping != _distanceStopSection || !_stoppingUsingSpeedProfile) {
             return;
         }
@@ -3240,8 +3594,375 @@ public class AutoActiveTrain implements ThrottleListener {
         if (remainingMm <= 0.0f && !_distanceStopToMinimum) {
             setStopNow();
         } else if (_autoEngineer != null) {
-            _autoEngineer.slowOverDistance(atMeasuredSpeed(Math.max(0.0f, remainingMm)), _distanceStopToMinimum);
+            slowOverRestOfStop(Math.max(0.0f, remainingMm), _distanceStopToMinimum);
         }
+    }
+
+    /**
+     * Slow the train over the distance still to go to where it stops by
+     * distance: through the speeds of its approach, where it approaches its
+     * stops at caution, then at a crawl; otherwise evenly.
+     *
+     * @param remainingMm the distance still to go, mm
+     * @param toMinimum   true to end at the minimum reliable operating
+     *                    speed, held; false to stop
+     */
+    private void slowOverRestOfStop(float remainingMm, boolean toMinimum) {
+        AllocatedSection stopping = _distanceStopSection;
+        if (stopping != null && approachesStops()) {
+            List<Float> fixes = fixesBefore(stopping, _distanceStopMm, _distanceStopMm - remainingMm);
+            fixes.replaceAll(this::atMeasuredSpeed);
+            if (_autoEngineer.approachOverDistance(atMeasuredSpeed(remainingMm), fixes, toMinimum, -1.0f,
+                    stoppingSpeedSetting(), stopping)) {
+                return;
+            }
+        }
+        _autoEngineer.slowOverDistance(atMeasuredSpeed(remainingMm), toMinimum);
+    }
+
+    /**
+     * @return true if the train approaches its stops by distance at caution,
+     *         then at a crawl
+     */
+    private boolean approachesStops() {
+        if (!_approachStops || !_reckonInBlock || _momentumBraking || re == null || re.getSpeedProfile() == null
+                || _autoEngineer == null || _dispatcher.getStopByDistanceAsBefore()) {
+            return false;
+        }
+        RosterSpeedProfile profile = re.getSpeedProfile();
+        return _autoEngineer.getIsForward() ? profile.hasForwardSpeeds() : profile.hasReverseSpeeds();
+    }
+
+    /**
+     * @return Dispatcher's Stopping Speed for this train, as a speed to set
+     */
+    private float stoppingSpeedSetting() {
+        return getThrottleSettingFromSpeed(stoppingSignalSpeed());
+    }
+
+    /**
+     * @return Dispatcher's Stopping Speed, as the signal speed map has it
+     */
+    private float stoppingSignalSpeed() {
+        try {
+            return InstanceManager.getDefault(SignalSpeedMap.class).getSpeed(_dispatcher.getStoppingSpeedName());
+        } catch (IllegalArgumentException ex) {
+            log.error("Missing [{}] from Speed table - defaulting to 25",
+                    _dispatcher.getStoppingSpeedName());
+            return 25;
+        }
+    }
+
+    /**
+     * Find the Section the train must stop in if no more Sections are
+     * allocated to it: the last allocated to it, where its head isn't there
+     * yet.
+     *
+     * @return the Allocated Section, or null if the head is in its last
+     *         allocated Section, or it has none
+     */
+    @CheckForNull
+    private AllocatedSection stopAheadSection() {
+        List<AllocatedSection> sections = _activeTrain.getAllocatedSectionList();
+        if (sections.isEmpty()) {
+            return null;
+        }
+        AllocatedSection last = sections.get(sections.size() - 1);
+        return (last == _currentAllocatedSection || last.getEntered()) ? null : last;
+    }
+
+    /**
+     * @param as an Allocated Section ahead of the train
+     * @return true if the train stops there because its trip ends, or it
+     *         reverses, there; false where it only stops there until more
+     *         Sections are allocated to it, or runs on round its Transit
+     */
+    private boolean endsTripIn(AllocatedSection as) {
+        if (_activeTrain.isTransitReversed()) {
+            return as.getSequence() == _activeTrain.getStartBlockSectionSequenceNumber();
+        }
+        return as.getSequence() == _activeTrain.getEndBlockSectionSequenceNumber()
+                && (_activeTrain.getReverseAtEnd() || !_activeTrain.getResetWhenDone()
+                        || _activeTrain.getDelayedRestart() != ActiveTrain.NODELAY);
+    }
+
+    /**
+     * Find how far into a Section ahead the head stops by distance, as
+     * {@link #planStopByDistance} takes it for the Section the head is in:
+     * the train's own stop distance where it ends its trip there, if it has
+     * one; otherwise the Section's stop point for the direction of travel.
+     *
+     * @param as          the Allocated Section
+     * @param destination true if the train ends its trip there
+     * @return the distance from the start of the Section, mm, no more than
+     *         the Section's length; 0 or less if it has neither
+     */
+    private float stopDistanceIn(AllocatedSection as, boolean destination) {
+        float distanceMm = (destination && _stopByDistanceMm > 0.0f)
+                ? _stopByDistanceMm + (_stopByDistanceRefTail ? getMaxTrainLengthMM() : 0.0f)
+                : as.getSection().getStopPointMm(as.getDirection() == Section.REVERSE ? Section.REVERSE : Section.FORWARD);
+        float sectionLength = as.getActualLength();
+        return (sectionLength > 0.0f && distanceMm > sectionLength) ? sectionLength : distanceMm;
+    }
+
+    /**
+     * Find the fixes expected before a stop by distance: the head entering
+     * each detected Block still ahead of it, and, where the train's tail is
+     * detected and its length is known, the tail leaving each Block, when
+     * the head is the train's length beyond the Block's far end.
+     *
+     * @param stopping the Allocated Section the train stops in
+     * @param stopMm   where the head stops, from the start of that Section
+     * @param headMm   where the head is, from the start of that Section,
+     *                 below 0 before it
+     * @return for each fix, the distance the head then still has to go, mm
+     */
+    private List<Float> fixesBefore(AllocatedSection stopping, float stopMm, float headMm) {
+        List<Float> fixes = new ArrayList<>();
+        float trainMm = _activeTrain.getTrainDetection() == TrainDetection.TRAINDETECTION_HEADONLY
+                ? 0.0f : getMaxTrainLengthMM();
+        for (AllocatedSection as : _activeTrain.getAllocatedSectionList()) {
+            for (Block b : as.getSection().getBlockList()) {
+                Float startMm = startFromSectionStart(stopping, b);
+                if (startMm == null || isUndetected(b)) {
+                    continue;
+                }
+                if (startMm > headMm && startMm < stopMm) {
+                    fixes.add(stopMm - startMm);
+                }
+                float tailLeftMm = startMm + b.getLengthMm() + trainMm;
+                if (trainMm > 0.0f && tailLeftMm > headMm && tailLeftMm < stopMm) {
+                    fixes.add(stopMm - tailLeftMm);
+                }
+            }
+            if (as == stopping) {
+                break;
+            }
+        }
+        return fixes;
+    }
+
+    /**
+     * Approach the stop ahead, where the train must stop by distance in a
+     * Section its head isn't in yet: work out how far it has to go, and have
+     * the engineer take its speed through the approach's speeds from when it
+     * must begin to slow. Until then the train runs as it is told to, or at
+     * the highest speed it can keep for a while where it would have to slow
+     * from that at once, and this is called again when it is time. Called
+     * whenever the train is told to run at a speed, a fix arrives or its
+     * allocations change: the stop ahead, the distance to it and the speeds
+     * are worked out afresh each time.
+     * <p>
+     * The approach ends at the train's crawl, held: the stop is made once
+     * the head is seen in the Section, as any stop by distance.
+     * <p>
+     * Only a train told to run is taken through an approach. A fix, an
+     * allocation or the time to slow changes the approach of a train that
+     * is running; none of them starts a train that has been stopped.
+     *
+     * @param lineSpeed  the speed the train is being told to run at, as the
+     *                   engineer takes it; below 0 to keep the speed it was
+     *                   last told
+     * @param fixSection the Allocated Section a fix places the head from,
+     *                   or null if this is not for a fix
+     * @param fixHeadMm  where the fix puts the head, from the start of that
+     *                   Section, or null
+     * @param why        what this is for, for the log
+     * @return true if the approach has the train's speed, so that the speed
+     *         it is told to run at isn't to be set
+     */
+    private synchronized boolean approachStopAhead(float lineSpeed, @CheckForNull AllocatedSection fixSection,
+            @CheckForNull Float fixHeadMm, String why) {
+        if (isStopping() || _autoEngineer == null) {
+            return false;
+        }
+        float told = lineSpeed >= 0.0f ? lineSpeed : _autoEngineer.getToldSpeed();
+        if (told <= 0.0f) {
+            return false;
+        }
+        // whatever else has set the train's speed since has taken it from the approach
+        boolean hadSpeed = _approachHasSpeed && _autoEngineer.approachHasSpeed();
+        float ranAt = _approachRunsAt;
+        AllocatedSection stopWas = _stopPlaceAhead ? _distanceStopSection : null;
+        float stopWasMm = _distanceStopMm;
+        forgetStopAhead();
+        Block b = _currentBlock;
+        AllocatedSection stopping = (b != null && approachesStops() && canSpeedBeSetOrChecked()) ? stopAheadSection() : null;
+        boolean destination = stopping != null && endsTripIn(stopping);
+        float stopMm = stopping == null ? 0.0f : stopDistanceIn(stopping, destination);
+        Float blockStartMm = (stopping == null || b == null || stopMm <= 0.0f) ? null : startFromSectionStart(stopping, b);
+        if (stopping != null && blockStartMm != null) {
+            float headMm = (fixHeadMm != null && fixSection == stopping) ? fixHeadMm
+                    : blockStartMm + reckonedIntoCurrentBlock();
+            float remainingMm = Math.max(0.0f, stopMm - headMm);
+            List<Float> fixes = fixesBefore(stopping, stopMm, headMm);
+            fixes.replaceAll(this::atMeasuredSpeed);
+            float distance = atMeasuredSpeed(remainingMm);
+            float caution = stoppingSpeedSetting();
+            boolean sameStop = stopping == stopWas && Float.compare(stopMm, stopWasMm) == 0;
+            ApproachRun run = _autoEngineer.approachRunSpeed(distance, fixes, told, caution,
+                    (sameStop && hadSpeed) ? ranAt : 0.0f, stopping);
+            if (run == ApproachRun.NOW
+                    && _autoEngineer.approachOverDistance(distance, fixes, true, told, caution, stopping)) {
+                rememberStopAhead(stopping, stopMm, told, destination);
+                _approachHasSpeed = true;
+                log.debug("{}: {}: stop ahead {}mm into Section {}, {}mm to go: approaching", _activeTrain.getTrainName(),
+                        why, stopMm, stopping.getSection().getDisplayName(USERSYS), remainingMm);
+                return true;
+            }
+            if (run.speed > 0.0f) {
+                rememberStopAhead(stopping, stopMm, told, destination);
+                final int wait = ++_approachWait;
+                jmri.util.ThreadingUtil.runOnLayoutDelayed(() -> timeToSlowForStopAhead(wait),
+                        (int) Math.min(run.waitMs, Integer.MAX_VALUE));
+                log.debug("{}: {}: stop ahead {}mm into Section {}, {}mm to go: to slow in {}ms, at {} of the {} it is told",
+                        _activeTrain.getTrainName(), why, stopMm, stopping.getSection().getDisplayName(USERSYS),
+                        remainingMm, run.waitMs, run.speed, told);
+                if (run.speed < told) {
+                    // it would have to slow at once from the speed it is told: the highest it can keep for a while
+                    _approachHasSpeed = true;
+                    _approachRunsAt = run.speed;
+                    if (!(sameStop && hadSpeed && Float.compare(ranAt, run.speed) == 0
+                            && Float.compare(told, _autoEngineer.getToldSpeed()) == 0)) {
+                        _autoEngineer.runBelowTold(told, run.speed);
+                    }
+                    return true;
+                }
+                if (hadSpeed && lineSpeed < 0.0f) {
+                    // where it must stop has moved on: back to the speed it is told to run at
+                    log.debug("{}: {}: runs on at {}", _activeTrain.getTrainName(), why, told);
+                    _autoEngineer.setTargetSpeed(told);
+                }
+                return false;
+            }
+        }
+        if (hadSpeed && lineSpeed < 0.0f) {
+            if (stopWas != null && stopWas == _currentAllocatedSection) {
+                // its head is now in the Section it was approaching its stop in, which is why that stop is
+                // no longer ahead. The stop is planned there as its head is seen in it, from the speed the
+                // approach has brought it to: it is not sent back up to the speed it is told meanwhile.
+                log.debug("{}: {}: in Section {}, where it stops: the approach keeps its speed",
+                        _activeTrain.getTrainName(), why, stopWas.getSection().getDisplayName(USERSYS));
+                return false;
+            }
+            // no longer approaching a stop: back to the speed it is told to run at
+            log.debug("{}: {}: runs on at {}", _activeTrain.getTrainName(), why, told);
+            _autoEngineer.setTargetSpeed(told);
+        }
+        return false;
+    }
+
+    /**
+     * The train's speed has been set. Where that wasn't by its approach to a
+     * stop ahead, as by a Transit action, which sets it straight, the
+     * approach is planned again: it goes on, with the speed set as its limit.
+     */
+    private synchronized void speedSet() {
+        if (_stopPlaceAhead && _autoEngineer != null && (_approachHasSpeed != _autoEngineer.approachHasSpeed()
+                || Float.compare(_approachTold, _autoEngineer.getToldSpeed()) != 0)) {
+            approachStopAhead(-1.0f, null, null, "speed set");
+        }
+    }
+
+    private void rememberStopAhead(AllocatedSection stopping, float stopMm, float told, boolean destination) {
+        _distanceStopSection = stopping;
+        _distanceStopMm = stopMm;
+        _distanceStopToMinimum = true;
+        _distanceStopFromTail = destination && _stopByDistanceMm > 0.0f && _stopByDistanceRefTail;
+        _stopPlaceAhead = true;
+        _approachTold = told;
+    }
+
+    /**
+     * What an approach to a stop ahead has a train do for now.
+     */
+    private static final class ApproachRun {
+
+        /** Begin to slow now. */
+        static final ApproachRun NOW = new ApproachRun(0.0f, 0);
+        /** The train has no speeds to approach at. */
+        static final ApproachRun NONE = new ApproachRun(-1.0f, 0);
+
+        /** The speed to run at until it must slow, as the engineer takes it; 0 to begin to slow now; below 0 for no approach. */
+        final float speed;
+        /** How long until it must begin to slow from that speed, ms. */
+        final long waitMs;
+
+        ApproachRun(float speed, long waitMs) {
+            this.speed = speed;
+            this.waitMs = waitMs;
+        }
+    }
+
+    private synchronized void timeToSlowForStopAhead(int wait) {
+        if (wait == _approachWait && _stopPlaceAhead) {
+            approachStopAhead(-1.0f, null, null, "time to slow");
+        }
+    }
+
+    /**
+     * The train is no longer working to a stop by distance in a Section
+     * ahead of it, if it was.
+     */
+    private void forgetStopAhead() {
+        if (_stopPlaceAhead) {
+            forgetStopByDistance();
+        }
+    }
+
+    /**
+     * The Allocated Section the train was last stopped in as soon as it had
+     * entered it, as it could not be brought further in: it then stands where
+     * it came to rest, and its tail may still be in the Sections behind.
+     */
+    private volatile AllocatedSection _stoppedShortIn = null;
+
+    /**
+     * Stop the train where it is, having just entered its Section.
+     */
+    private void stopWhereItIs() {
+        _stoppedShortIn = _currentAllocatedSection;
+        setStopNow();
+    }
+
+    /**
+     * Whether the train's last stop in a Section was made as soon as it had
+     * entered it, so that the train need not be wholly in that Section.
+     *
+     * @param as the Allocated Section
+     * @return true if it was stopped there on entering it
+     */
+    boolean isStoppedShortIn(AllocatedSection as) {
+        return as != null && _stoppedShortIn == as;
+    }
+
+    /**
+     * How far the head of the stopped train is known to have gone into a
+     * Section, at the least: from train tracking, less an error in its speed
+     * and the detectors' timing. A train that stands at the Section's stopping
+     * sensor, active, is taken to be at the end of it, where such a sensor is
+     * meant to be.
+     *
+     * @param as the Allocated Section its head is in
+     * @return the distance from the start of the Section, mm; -1 if train
+     *         tracking doesn't know where in it the train is, as with no speed
+     *         profile
+     */
+    float getHeadAtLeastInto(AllocatedSection as) {
+        float length = as.getActualLength();
+        Sensor stop = as.getSection().getState() == Section.REVERSE ? as.getSection().getReverseStoppingSensor()
+                : as.getSection().getForwardStoppingSensor();
+        if (stop != null && stop.getKnownState() == Sensor.ACTIVE) {
+            return length;
+        }
+        TrainHeadPosition tracked = _trackedHead;
+        TrainPositionEstimate estimate = tracked == null ? null : tracked.estimate(System.nanoTime());
+        if (tracked == null || estimate == null || !as.getSection().containsBlock(estimate.getBlock())) {
+            return -1.0f;
+        }
+        float fraction = tracked.isSpeedMeasured() ? TAIL_FIX_MEASURED_FRACTION : TAIL_FIX_UNMEASURED_FRACTION;
+        float inBlock = Math.max(0.0f, (float) estimate.getMinMm() * (1.0f - fraction) - TAIL_FIX_SLACK_MM);
+        return length - as.getLengthRemaining(estimate.getBlock()) + inBlock;
     }
 
     private synchronized void stopInCurrentSection(int task, StopContext context) {
@@ -3259,6 +3980,7 @@ public class AutoActiveTrain implements ThrottleListener {
             // ignore if train is already stopped or if stopping is in progress
             return;
         }
+        _stoppedShortIn = null;
 
         // Stop by distance: where the train ends its trip, and at Sections with a stop point
         if (planStopByDistance(task, context == StopContext.DESTINATION)) {
@@ -3301,7 +4023,7 @@ public class AutoActiveTrain implements ThrottleListener {
                     _currentAllocatedSection.getActualLength(),
                     getMaxTrainLengthMM(), _stopBySpeedProfile);
             // train will not fit comfortably in the Section, stop it immediately
-            setStopNow();
+            stopWhereItIs();
         } else if (_activeTrain.getTrainDetection() != TrainDetection.TRAINDETECTION_HEADONLY) {
             log.debug("{}: train will fit in [{}] ({}>={}), stop when prev block clears.", _activeTrain.getTrainName(),
                     _currentAllocatedSection.getSection().getDisplayName(USERSYS), _currentAllocatedSection.getActualLength(), getMaxTrainLengthMM());
@@ -3314,10 +4036,10 @@ public class AutoActiveTrain implements ThrottleListener {
                         _stoppingBlock = tBlock;
                         setStopByBlockOccupancy(true);
                     } else {
-                        setStopNow();
+                        stopWhereItIs();
                     }
                 } else {
-                    setStopNow();
+                    stopWhereItIs();
                 }
             } else {
                 // Section has multiple blocks
@@ -3325,7 +4047,7 @@ public class AutoActiveTrain implements ThrottleListener {
                 Block enterBlock = _currentAllocatedSection.getEnterBlock(_previousAllocatedSection);
                 if (enterBlock == null) {
                     // this is the first Section of the Transit, with train starting in this Section
-                    setStopNow();
+                    stopWhereItIs();
                 } else if (exitBlock == enterBlock) {
                     // entry and exit are from the same Block
                     if ((_previousBlock != null) && (_previousBlock.getState() == Block.OCCUPIED)
@@ -3333,7 +4055,7 @@ public class AutoActiveTrain implements ThrottleListener {
                         _stoppingBlock = _previousBlock;
                         setStopByBlockOccupancy(false);
                     } else {
-                        setStopNow();
+                        stopWhereItIs();
                     }
                 } else {
                     // try to move train as far into the Section as it will comfortably fit
@@ -3360,7 +4082,7 @@ public class AutoActiveTrain implements ThrottleListener {
                         tstLength += getBlockLength(tstBlock);
                     }
                     if (getMaxTrainLengthMM() > tstLength) {
-                        setStopNow();
+                        stopWhereItIs();
                     } else if (tstBlock == enterBlock) {
                         // train fits, but needs all available Blocks
                         Block previousSectionExitBlock = _previousAllocatedSection.getExitBlock();
@@ -3369,7 +4091,7 @@ public class AutoActiveTrain implements ThrottleListener {
                             _stoppingBlock = previousSectionExitBlock;
                             setStopByBlockOccupancy(true);
                         } else {
-                            setStopNow();
+                            stopWhereItIs();
                         }
                     } else {
                         // train fits, and doesn't need all available Blocks
@@ -3385,7 +4107,7 @@ public class AutoActiveTrain implements ThrottleListener {
             }
         } else {
             // train will fit, but no way to stop it reliably
-            setStopNow();
+            stopWhereItIs();
         }
 
         // even if no task is required it must be run
@@ -3942,14 +4664,7 @@ public class AutoActiveTrain implements ThrottleListener {
      * set the speed to the user defined preference.
      */
     private void setDecreasedSpeedBeforeStop() {
-        float signalSpeed = 25;
-        try {
-            signalSpeed = InstanceManager.getDefault(SignalSpeedMap.class)
-                    .getSpeed(_dispatcher.getStoppingSpeedName());
-        } catch (IllegalArgumentException ex) {
-            log.error("Missing [{}] from Speed table - defaulting to 25",
-                    _dispatcher.getStoppingSpeedName());
-        }
+        float signalSpeed = stoppingSignalSpeed();
         if (getThrottleSettingFromSpeed(signalSpeed) < getTargetSpeed()) {
             if (useSpeedProfile) {
                 // use 75 percent or normal amount, dont clear isstopping for ramping.
@@ -4026,9 +4741,10 @@ public class AutoActiveTrain implements ThrottleListener {
         if (speedState > STOP_SPEED) {
             cancelStopInCurrentSection();
             if (_currentRampRate == RAMP_SPEEDPROFILE && useSpeedProfile) {
-                // we are going to ramp up  / down using section length and speed profile
-                _autoEngineer.setTargetSpeed(_currentAllocatedSection.getLengthRemaining(_currentBlock)
-                        * stoppingDistanceAdjust, speedState);
+                // we are going to ramp up  / down using section length and speed profile, to the speed of the
+                // state with the train's speed factor, as below; the speed profile keeps it within the train's limits
+                runAt(_currentAllocatedSection.getLengthRemaining(_currentBlock)
+                        * stoppingDistanceAdjust, _speedRatio[speedState] * _speedFactor);
             } else {
                 setTargetSpeed(_speedRatio[speedState]);
             }
@@ -4130,6 +4846,7 @@ public class AutoActiveTrain implements ThrottleListener {
                 _autoEngineer.setHalt(true);
                 waitUntilStopped();
                 _autoEngineer.abort();
+                _autoEngineer.followDecoder(false);
                 // the operator takes the loco over: with its brake off
                 stopFollowingSpeedWithBrakeFunctions(true);
                 InstanceManager.throttleManagerInstance().releaseThrottle(_throttle, this);
@@ -4167,11 +4884,31 @@ public class AutoActiveTrain implements ThrottleListener {
      * Resumes automatic running after a working session using an external
      * throttle This method is triggered by the dispatcher hitting the "Resume
      * Auto Running" button A new throttle is acquired to allow automatic
-     * running to resume
+     * running to resume, once the turnouts of the train's Sections are set for
+     * it again.
      */
     protected void resumeAutomaticRunning() {
-        if ((_activeTrain.getStatus() == ActiveTrain.WORKING)
-                || (_activeTrain.getStatus() == ActiveTrain.READY)) {
+        if (isWithEngineer()) {
+            setTurnoutsAgain(this::takeOverAgain);
+        }
+    }
+
+    /**
+     * Set the turnouts of the train's Sections for it again, before it is run
+     * automatically again: see {@link AutoTurnouts#setAgain}.
+     *
+     * @param then what to do when they are set; not done if one can't be
+     */
+    void setTurnoutsAgain(Runnable then) {
+        _dispatcher.getAutoTurnoutsHelper().setAgain(_activeTrain, then);
+    }
+
+    private boolean isWithEngineer() {
+        return _activeTrain.getStatus() == ActiveTrain.WORKING || _activeTrain.getStatus() == ActiveTrain.READY;
+    }
+
+    private void takeOverAgain() {
+        if (isWithEngineer()) {
             _autoTrainAction.cancelDoneSensor();
             if (initialize()) {
                 _resumingAutomatic = true;
@@ -4222,11 +4959,13 @@ public class AutoActiveTrain implements ThrottleListener {
         }
         synchronized (this) {
             cancelStoppingBySensor();
+            forgetStopAhead();
         }
         if (_autoEngineer != null) {
             // stopped at once, and nothing can set a speed from now on, so
             // there is nothing to wait for
             _autoEngineer.stopForGood();
+            _autoEngineer.followDecoder(false);
             stopFollowingSpeedWithBrakeFunctions(false);
             InstanceManager.throttleManagerInstance().releaseThrottle(_throttle, this);
         }
@@ -4723,13 +5462,55 @@ public class AutoActiveTrain implements ThrottleListener {
         AutoEngineer(DccThrottle throttle, RosterEntry rosterEntry) {
             this.throttle = throttle;
             this.rosterEntry = rosterEntry;
+            followDecoder(_approachStops);
         }
 
         private DccThrottle throttle;
+        // follows the loco's decoder through the speeds it is sent, for a train that approaches its stops;
+        // null for any other train, and where the loco has no speed profile
+        private DecoderFollower decoderFollower = null;
+
+        /**
+         * Follow the loco's decoder through the speeds it is sent, or stop
+         * following it, as when its throttle is let go. Only a train that
+         * approaches its stops is followed, and only where its loco has a
+         * speed profile.
+         *
+         * @param on true to follow it; false to stop
+         */
+        final synchronized void followDecoder(boolean on) {
+            RosterSpeedProfile profile = rosterEntry == null ? null : rosterEntry.getSpeedProfile();
+            if (on && decoderFollower == null && profile != null && !stoppedForGood) {
+                decoderFollower = new DecoderFollower(throttle, profile);
+            } else if (!on && decoderFollower != null) {
+                decoderFollower.dispose();
+                decoderFollower = null;
+            }
+        }
+
+        /**
+         * @return the speed setting the loco's decoder is taken to be at:
+         *         with momentum, not the one last sent, while the loco is
+         *         still slowing or speeding up to that
+         */
+        private synchronized float decoderSetting() {
+            return decoderFollower != null ? decoderFollower.getSetting()
+                    : Math.max(0.0f, throttle.getSpeedSetting());
+        }
+
         private int ramping;
         private boolean speedProfileStoppingIsRunning = false;
         private float speedIncrement = 0.0f; //will be recalculated
         private float targetSpeed;
+        // the speed the train is told to run at, as setTargetSpeed takes it; 0 once it is told to stop. An
+        // approach to a stop ahead may have it run below this meanwhile.
+        private float toldSpeed = 0.0f;
+        // true while a speed set by an approach to a stop is in effect: nothing else has set one since
+        private boolean approachHasSpeed = false;
+        // the stop the approach last planned is to, and when, by that plan, the train begins to slow for it;
+        // no stop once anything else has set the train's speed
+        private Object approachStop = null;
+        private long approachSlowsAtNanos = Long.MAX_VALUE;
         private RosterEntry rosterEntry;
         private int throttleInterval;
         private float minReliableOperatingSpeed;
@@ -4785,6 +5566,8 @@ public class AutoActiveTrain implements ThrottleListener {
                 return;
             }
             stopAllTimers();
+            approachStop = null;
+            toldSpeed = Math.max(0.0f, speed);
             if (speed < 0.0f) {
                 // estop is estop
                 throttle.setSpeedSetting(-1);
@@ -4958,6 +5741,7 @@ public class AutoActiveTrain implements ThrottleListener {
         public synchronized void stopForGood() {
             stopAllTimers();
             stoppedForGood = true;
+            toldSpeed = 0.0f;
             targetSpeed = 0.0f;
             throttle.setSpeedSetting(0.0f);
         }
@@ -5000,6 +5784,8 @@ public class AutoActiveTrain implements ThrottleListener {
             }
             log.debug("Set Target Speed[{}] with distance{{}] from speed[{}]",speed,distance,throttle.getSpeedSetting());
             stopAllTimers();
+            approachStop = null;
+            toldSpeed = Math.max(0.0f, speed);
             if (speed < 0.0f) {
                 setTargetSpeed((-1));
             }
@@ -5010,6 +5796,9 @@ public class AutoActiveTrain implements ThrottleListener {
                         AutoActiveTrain.this._maxSpeedScaleKmh,
                         (float) AutoActiveTrain.this._dispatcher.getScale().getScaleRatio(), getIsForward());
                 rosterEntry.getSpeedProfile().changeLocoSpeed(_throttle, distance, speed);
+                if (speed <= 0.0f) {
+                    coastWithDecoder(rosterEntry.getSpeedProfile());
+                }
                 speedProfileStoppingIsRunning = true;
                 targetSpeed = speed;
             } else {
@@ -5033,6 +5822,8 @@ public class AutoActiveTrain implements ThrottleListener {
                 return;
             }
             stopAllTimers();
+            approachStop = null;
+            toldSpeed = 0.0f;
             RosterSpeedProfile profile = rosterEntry.getSpeedProfile();
             profile.setMinCommandIntervalMs(_dispatcher.getMinThrottleInterval());
             if (brakeWithMomentum(profile, distanceMm, toMinimum)) {
@@ -5053,7 +5844,296 @@ public class AutoActiveTrain implements ThrottleListener {
                 profile.planApproachToMinOverDistance(throttle, distanceMm, plannerFactor, asBefore);
             } else {
                 profile.planStopToZeroOverDistance(throttle, distanceMm, plannerFactor, asBefore);
+                coastWithDecoder(profile);
             }
+        }
+
+        /**
+         * The decoder goes on slowing the train after the last command of a
+         * stop planned with its speed profile, which may be the first: a train
+         * that can't stop within the distance is told to stop at once, and is
+         * still moving. It isn't taken to have stopped until then.
+         */
+        private void coastWithDecoder(RosterSpeedProfile profile) {
+            float seconds = profile.getPlanSecondsWithDecoder();
+            if (seconds > 0.0f) {
+                coastUntilNanos = System.nanoTime() + (long) (seconds * 1.0e9);
+                coasting = true;
+            }
+        }
+
+        /** How long before it must begin to slow for a stop ahead the approach takes the train's speed, seconds. */
+        private static final float APPROACH_LEAD_SECONDS = 0.5f;
+        /** A speed is worth taking a train up to, short of the speed it is told, only if it is this much above its own. */
+        private static final float APPROACH_RAISE = 1.2f;
+
+        /**
+         * @return the speed the train is told to run at, as
+         *         {@link #setTargetSpeed(float)} takes it; 0 once it is
+         *         told to stop
+         */
+        synchronized float getToldSpeed() {
+            return toldSpeed;
+        }
+
+        /**
+         * @return true while a speed set by an approach to a stop is in
+         *         effect; false once anything else has set the train's
+         *         speed
+         */
+        synchronized boolean approachHasSpeed() {
+            return approachHasSpeed;
+        }
+
+        /**
+         * Run the train below the speed it is told to run at, for an
+         * approach to a stop ahead.
+         *
+         * @param told  the speed it is told to run at
+         * @param speed the speed to run at meanwhile, both as
+         *              {@link #setTargetSpeed(float)} takes them
+         */
+        synchronized void runBelowTold(float told, float speed) {
+            setTargetSpeed(speed);
+            if (!stoppedForGood) {
+                toldSpeed = told;
+                approachHasSpeed = true;
+            }
+        }
+
+        /**
+         * The speeds and the slowing of this train's approach to a stop
+         * ({@link StopApproach}). The crawl is the minimum reliable
+         * operating speed, or the lowest step of the speed profile where
+         * that isn't set. The train slows at its ramp rate, which is
+         * Dispatcher's Full Ramp Time for the whole range of the speed
+         * profile at Fast, twice that at Medium, and so on, and as Fast
+         * where the ramp rate isn't a time; or as its decoder's own momentum
+         * allows, where that is slower.
+         */
+        private final class ApproachTerms {
+
+            private final RosterSpeedProfile profile = rosterEntry.getSpeedProfile();
+            private final boolean forward = getIsForward();
+            private final float crawl;
+            private final float crawlMms;
+            private final float cautionMms;
+            // the setting the loco's decoder is at, and its speed: not the speed last sent, with momentum
+            private final float nowSetting;
+            private final float nowMms;
+            private final StopApproach.Slowing slowing;
+            private final float stopRunMm;
+
+            ApproachTerms(float cautionSpeed) {
+                float lowest = minReliableOperatingSpeed;
+                if (lowest <= 0.0f && !profile.getProfileSpeeds().isEmpty()) {
+                    lowest = profile.getProfileSpeeds().firstKey() / 1000.0f;
+                }
+                crawl = lowest;
+                crawlMms = profile.getSpeed(crawl, forward);
+                cautionMms = profile.getSpeed(applyMaxThrottleAndFactor(cautionSpeed), forward);
+                nowSetting = decoderSetting();
+                nowMms = profile.getSpeed(nowSetting, forward);
+                // mm/s/s: the whole range of the speed profile in the full ramp time, or two to four times that
+                int rampTimes = (ramping == RAMP_MEDIUM || ramping == RAMP_MED_SLOW || ramping == RAMP_SLOW) ? ramping : 1;
+                float rate = profile.getSpeed(1.0f, forward) * 1000.0f
+                        / (Math.max(1, _dispatcher.getFullRampTime()) * rampTimes);
+                slowing = new StopApproach.Slowing() {
+                    @Override
+                    public float distance(float fromMms, float toMms) {
+                        return fromMms <= toMms ? 0.0f
+                                : Math.max((fromMms * fromMms - toMms * toMms) / (2.0f * rate), least(fromMms, toMms));
+                    }
+
+                    @Override
+                    public float least(float fromMms, float toMms) {
+                        // a little more than the decoder takes, so that a leg planned for it is never too short
+                        return fromMms <= toMms ? 0.0f
+                                : profile.getDecoderSlowingDistance(throttle, fromMms, toMms) * 1.05f;
+                    }
+                };
+                float overrunSec = Math.max(0.0f, forward ? profile.getOverRunTimeForward() : profile.getOverRunTimeReverse())
+                        / 1000.0f;
+                stopRunMm = crawlMms * overrunSec + profile.getDecoderSlowingDistance(throttle, crawlMms, 0.0f);
+            }
+
+            boolean hasSpeeds() {
+                return crawl > 0.0f && crawlMms > 0.0f;
+            }
+
+            /** @return the speed of a speed as {@link #setTargetSpeed(float)} takes it, mm/s */
+            float mms(float speed) {
+                return profile.getSpeed(applyMaxThrottleAndFactor(speed), forward);
+            }
+
+            StopApproach plan(float distanceMm, List<Float> fixesMm, boolean holdCrawl, float lineMms,
+                    float slowWithinSeconds) {
+                return new StopApproach(distanceMm, nowMms, lineMms, cautionMms, crawlMms, slowing, fixesMm, stopRunMm,
+                        holdCrawl, slowWithinSeconds);
+            }
+
+            /**
+             * @return how much further a train running at a speed can go
+             *         before an approach must take its speed, less what it
+             *         covers in a time at that speed, mm
+             */
+            float room(float distanceMm, List<Float> fixesMm, float lineMms, float forSeconds) {
+                return distanceMm
+                        - plan(distanceMm, fixesMm, true, lineMms, Float.POSITIVE_INFINITY).getSlowingBeginsMm()
+                        - lineMms * (APPROACH_LEAD_SECONDS + forSeconds);
+            }
+        }
+
+        /**
+         * Find the speed a train told to run should run at for now, as it
+         * comes up to a stop ahead: the speed it is told, until it must
+         * begin to slow for the stop. A train that would have to slow from
+         * that at once, as when it starts from a stand near its stop, or
+         * its stop has moved on while it was slowing for it, runs instead at
+         * the highest speed it can keep for {@link StopApproach#MIN_RUN_SECONDS}
+         * before it must slow, if that is worth taking it up to.
+         *
+         * @param distanceMm   the distance to the stopping point, mm, as a
+         *                     train at the speed profile's speeds would
+         *                     cover it
+         * @param fixesMm      for each fix expected on the way, the
+         *                     distance the head then still has to go, on
+         *                     the same scale
+         * @param lineSpeed    the speed the train is told to run at, as
+         *                     {@link #setTargetSpeed(float)} takes it
+         * @param cautionSpeed the caution speed, likewise
+         * @param keepSpeed    the speed an approach to this stop already
+         *                     has the train run at, likewise, kept while
+         *                     the train need not slow from it; 0 if none
+         * @param stop         what the train stops in, to tell this stop
+         *                     from another. A train with an approach
+         *                     planned to the same stop goes on with it,
+         *                     planned again from where it now is, unless
+         *                     something else has set its speed since.
+         * @return the speed to run at and how long for; or that the train
+         *         must begin to slow now, or go on slowing; or that it has
+         *         no speeds to approach at
+         */
+        synchronized ApproachRun approachRunSpeed(float distanceMm, List<Float> fixesMm, float lineSpeed,
+                float cautionSpeed, float keepSpeed, Object stop) {
+            if (stoppedForGood) {
+                return ApproachRun.NONE;
+            }
+            if (stop != null && stop == approachStop) {
+                return ApproachRun.NOW;
+            }
+            ApproachTerms terms = new ApproachTerms(cautionSpeed);
+            float lineMms = terms.mms(lineSpeed);
+            if (!terms.hasSpeeds() || lineMms <= 0.0f) {
+                return ApproachRun.NONE;
+            }
+            if (keepSpeed > 0.0f && keepSpeed <= lineSpeed
+                    && terms.room(distanceMm, fixesMm, terms.mms(keepSpeed), 0.0f) > 0.0f) {
+                return approachRun(terms, distanceMm, fixesMm, keepSpeed);
+            }
+            // a speed above its own is taken only if it can be kept for a while
+            float raiseFromMms = Math.max(terms.nowMms, terms.crawlMms) * APPROACH_RAISE;
+            boolean raise = lineMms > raiseFromMms;
+            if (terms.room(distanceMm, fixesMm, lineMms, raise ? StopApproach.MIN_RUN_SECONDS : 0.0f) > 0.0f) {
+                return approachRun(terms, distanceMm, fixesMm, lineSpeed);
+            }
+            if (!raise) {
+                return ApproachRun.NOW;
+            }
+            // the highest speed below that it can keep for a while: the room falls as the speed rises
+            float low = 0.0f;
+            float high = lineSpeed;
+            for (int i = 0; i < 12; i++) {
+                float mid = (low + high) / 2.0f;
+                if (terms.room(distanceMm, fixesMm, terms.mms(mid), StopApproach.MIN_RUN_SECONDS) > 0.0f) {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            return terms.mms(low) > raiseFromMms ? approachRun(terms, distanceMm, fixesMm, low) : ApproachRun.NOW;
+        }
+
+        private ApproachRun approachRun(ApproachTerms terms, float distanceMm, List<Float> fixesMm, float speed) {
+            float mms = terms.mms(speed);
+            return new ApproachRun(speed,
+                    Math.max(50L, (long) (terms.room(distanceMm, fixesMm, mms, 0.0f) / mms * 1000.0f)));
+        }
+
+        /**
+         * Take the train to where it stops through the speeds of an approach
+         * ({@link StopApproach}), from the speed it is at: the caution
+         * speed, then its crawl, then to a stand or held at the crawl. The
+         * speed profile runs the schedule; it is cancelled, like any other
+         * speed change, by {@link #stopAllTimers()}.
+         *
+         * @param distanceMm   the distance to the stopping point, mm, as a
+         *                     train at the speed profile's speeds would
+         *                     cover it
+         * @param fixesMm      for each fix expected on the way, the
+         *                     distance the head then still has to go, on
+         *                     the same scale
+         * @param holdCrawl    true to end at the crawl, held; false to stop
+         * @param lineSpeed    the speed the train is told to run at, as
+         *                     {@link #setTargetSpeed(float)} takes it,
+         *                     which it keeps to as a limit; below 0 for a
+         *                     train that is told to stop here
+         * @param cautionSpeed the caution speed, as
+         *                     {@link #setTargetSpeed(float)} takes it
+         * @param stop         what the train stops in, to tell this stop
+         *                     from another. A train begins to slow no later
+         *                     than the plan before for the same stop had
+         *                     it, unless something else has set its speed
+         *                     since: a fix can be late, never early.
+         * @return true if the approach now has the train's speed; false if
+         *         the train has no speeds to approach at
+         */
+        synchronized boolean approachOverDistance(float distanceMm, List<Float> fixesMm, boolean holdCrawl,
+                float lineSpeed, float cautionSpeed, Object stop) {
+            if (refuseAfterStop("approach over " + distanceMm)) {
+                return false;
+            }
+            long now = System.nanoTime();
+            boolean follows = stop != null && stop == approachStop;
+            ApproachTerms terms = new ApproachTerms(cautionSpeed);
+            float line = lineSpeed >= 0.0f ? applyMaxThrottleAndFactor(lineSpeed) : targetSpeed;
+            // a train told to stop here has no speed to keep to but the one it is at
+            float lineMms = lineSpeed >= 0.0f ? terms.profile.getSpeed(line, terms.forward)
+                    : Math.max(terms.profile.getSpeed(line, terms.forward), terms.nowMms);
+            if (!terms.hasSpeeds() || lineMms <= 0.0f) {
+                return false;
+            }
+            float slowWithin = follows ? Math.max(0.0f, (approachSlowsAtNanos - now) / 1.0e9f)
+                    : Float.POSITIVE_INFINITY;
+            StopApproach approach = terms.plan(distanceMm, fixesMm, holdCrawl, lineMms, slowWithin);
+            log.debug("{}: approach over {}mm, caution {}mm/s from {}mm, crawl {}mm/s from {}mm, now {}mm/s, "
+                    + "to slow within {}s: {}",
+                    _activeTrain.getTrainName(), distanceMm, terms.cautionMms, approach.getCautionFromMm(),
+                    terms.crawlMms, approach.getCrawlFromMm(), terms.nowMms, slowWithin, approach);
+            approachStop = stop;
+            float toSlowing = approach.getSecondsToSlowing();
+            approachSlowsAtNanos = Float.isInfinite(toSlowing) ? Long.MAX_VALUE : now + (long) (toSlowing * 1.0e9f);
+            stopAllTimers();
+            if (lineSpeed >= 0.0f) {
+                toldSpeed = lineSpeed;
+                targetSpeed = line;
+            } else {
+                toldSpeed = 0.0f;
+            }
+            terms.profile.setMinCommandIntervalMs(_dispatcher.getMinThrottleInterval());
+            warnScaleCapNotApplicable("approachOverDistance (approach to a stop)", terms.forward);
+            terms.profile.setMinMaxLimitsKmh(minReliableOperatingSpeed, maxSpeed, _maxSpeedScaleKmh,
+                    (float) _dispatcher.getScale().getScaleRatio(), terms.forward);
+            speedProfileStoppingIsRunning = true;
+            approachHasSpeed = true;
+            if (approach.getLegs().isEmpty()) {
+                // at its stopping point already
+                throttle.setSpeedSetting(holdCrawl ? terms.crawl : 0.0f);
+            } else {
+                terms.profile.planLegsOverDistance(throttle, approach.getStartMms(), terms.nowSetting,
+                        approach.getLegs(), !holdCrawl);
+            }
+            return true;
         }
 
         private javax.swing.Timer brakePointTimer;
@@ -5140,7 +6220,20 @@ public class AutoActiveTrain implements ThrottleListener {
             }
         }
 
+        /**
+         * Have the train look at its approach to a stop ahead, if it has one,
+         * once its speed has been set: later, as this may hold the engineer's
+         * lock, and the train's is taken before that.
+         */
+        private void lookAtApproachLater() {
+            if (decoderFollower != null) {
+                jmri.util.ThreadingUtil.runOnLayoutEventually(AutoActiveTrain.this::speedSet);
+            }
+        }
+
         public synchronized void stopAllTimers() {
+            approachHasSpeed = false;
+            lookAtApproachLater();
             if (speedProfileStoppingIsRunning) {
                 re.getSpeedProfile().cancelSpeedChange();
                 speedProfileStoppingIsRunning = false;
@@ -5278,7 +6371,21 @@ public class AutoActiveTrain implements ThrottleListener {
                 return;
             }
             log.trace("{}: setting speed directly to {}%", _activeTrain.getTrainName(), (int) (speed * 100));
+            if (approachHasSpeed && speed > 0.0f) {
+                if (toldSpeed <= 0.0f) {
+                    log.debug("{}: stopping, speed {} not set", _activeTrain.getTrainName(), speed);
+                    return;
+                }
+                if (applyMaxThrottleAndFactor(speed) >= throttle.getSpeedSetting()) {
+                    // approaching a stop ahead: a limit to keep to, and not a reason to go faster now
+                    toldSpeed = speed;
+                    lookAtApproachLater();
+                    return;
+                }
+            }
             stopAllTimers();
+            approachStop = null;
+            toldSpeed = Math.max(0.0f, speed);
             targetSpeed = applyMaxThrottleAndFactor(speed);
             log.debug("{}: setSpeedImmediate -> {}", _activeTrain.getTrainName(), speed);
             throttle.setSpeedSetting(targetSpeed);
