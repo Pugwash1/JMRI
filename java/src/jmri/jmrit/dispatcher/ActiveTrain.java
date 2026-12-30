@@ -594,21 +594,19 @@ public class ActiveTrain implements PropertyChangeProvider, jmri.BlockHolders.Ho
 
     /**
      * Record this train's own detection markers, if it has any, or else its
-     * Train Detection, unless the record has a custom list of detection
-     * markers from elsewhere, which Train Detection can't express; and its
-     * Max Train Length as the entered length.
+     * Train Detection; and its Max Train Length as the entered length. Without
+     * markers of its own the train follows Train Detection even if the record
+     * has a custom list: the record keeps the list of an earlier run, and
+     * nothing says whose it is.
      */
     private void copyToTrainRecord() {
         if (trainRecord == null || trainRecord.isDisposed()) {
             return;
         }
-        if (!detectionMarkers.isEmpty()) {
-            if (!detectionMarkers.equals(trainRecord.getMarkers())
-                    || trainRecord.getDetection() != TrainRecord.Detection.CUSTOM) {
-                trainRecord.setCustomMarkers(detectionMarkers);
-            }
-        } else if (trainRecord.getDetection() != TrainRecord.Detection.CUSTOM) {
+        if (detectionMarkers.isEmpty()) {
             trainRecord.setDetection(toRecordDetection(trainDetection));
+        } else {
+            trainRecord.setCustomMarkers(detectionMarkers);
         }
         trainRecord.setLength(TrainRecord.LengthSource.ENTERED,
                 maxTrainLengthMM > 0 ? Double.valueOf(maxTrainLengthMM) : null);
@@ -1582,6 +1580,19 @@ public class ActiveTrain implements PropertyChangeProvider, jmri.BlockHolders.Ho
         mStartBlockSectionSequenceNumber = sBlockSeqNum;
     }
 
+    /**
+     * The first sequence number of its Transit that a train with Reverse at
+     * End runs: the one it started at, where it comes back to. What comes
+     * before that in the Transit isn't part of its way.
+     *
+     * @return the sequence number; 1 for a train that started at, or beyond,
+     *         the end of its way
+     */
+    int getSequenceNumberComesBackTo() {
+        return mStartBlockSectionSequenceNumber < mEndBlockSectionSequenceNumber
+                ? Math.max(1, mStartBlockSectionSequenceNumber) : 1;
+    }
+
     public Block getEndBlock() {
         return mEndBlock;
     }
@@ -1751,6 +1762,26 @@ public class ActiveTrain implements PropertyChangeProvider, jmri.BlockHolders.Ho
     private final List<AllocatedSection> releasing = new ArrayList<>();
     // Sections to release once the train has finished setting directions
     private final List<AllocatedSection> releaseAfterSettingDirections = new ArrayList<>();
+
+    /**
+     * How much of the train goes ahead of what detection sees of it. With only
+     * its head detected, a train that has reversed is seen at its rear: the
+     * rest of it is in front of that, unseen. Where train tracking knows which
+     * end leads, that counts: the loco of a train that has reversed may have run
+     * round it since.
+     *
+     * @return the train's length, mm, if it runs with its detected head behind;
+     *         otherwise 0
+     */
+    float getUnseenAheadMm() {
+        if (trainDetection != TrainDetection.TRAINDETECTION_HEADONLY || mAutoActiveTrain == null) {
+            return 0.0f;
+        }
+        TrainRecord record = getTrainRecord();
+        TrainRecord.End leading = record == null || !record.isFrontKnown() ? null : record.getLeadingEnd();
+        boolean headBehind = leading == null ? isTransitReversed() : leading == TrainRecord.End.REAR;
+        return headBehind ? mAutoActiveTrain.getMaxTrainLengthMM() : 0.0f;
+    }
 
     protected AllocatedSection reverseAllAllocatedSections() {
         return setDirectionOfAllAllocatedSections(true);

@@ -472,8 +472,8 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
             newTrainDone(at);
 
         } else {
-            log.warn("failed to create Active Train '{}'", info.getTrainName());
-            throw new IllegalArgumentException(Bundle.getMessage("Error48",info.getTrainName()));
+            log.warn("failed to create Active Train '{}'", trainNameToUse);
+            throw new IllegalArgumentException(Bundle.getMessage("Error48", trainNameToUse));
         }
     }
 
@@ -1127,7 +1127,8 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
      * Queue a scan
      */
     protected void queueScanOfAllocationRequests() {
-        if (_AutoAllocate) {
+        // there is none while the message that Auto Allocate needs a panel waits to be answered
+        if (_AutoAllocate && autoAllocate != null) {
             autoAllocate.scanAllocationRequests(new TaskAllocateRelease(TaskAction.SCAN_REQUESTS));
         }
     }
@@ -1192,7 +1193,8 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
      * Queue a general release of completed sections
      */
     protected void queueReleaseOfCompletedAllocations() {
-        if (_AutoRelease) {
+        // there is none while the message that Auto Release needs a panel waits to be answered
+        if (_AutoRelease && autoAllocate != null) {
             autoAllocate.scanAllocationRequests(new TaskAllocateRelease(TaskAction.AUTO_RELEASE));
         }
     }
@@ -1718,66 +1720,69 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
         // validate input
         Transit t = transitManager.getTransit(transitID);
         if (t == null) {
+            log.error("Bad Transit name '{}' when attempting to create an Active Train for '{}'", transitID, trainID);
             if (showErrorMessages) {
                 JmriJOptionPane.showMessageDialog(frame, java.text.MessageFormat.format(Bundle.getMessage(
                         "Error1"), new Object[]{transitID}), Bundle.getMessage("ErrorTitle"),
                         JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("Bad Transit name '{}' when attempting to create an Active Train", transitID);
             return null;
         }
         if (t.getState() != Transit.IDLE) {
+            log.error("Transit '{}' not IDLE, cannot create an Active Train for '{}'", transitID, trainID);
             if (showErrorMessages) {
                 JmriJOptionPane.showMessageDialog(frame, java.text.MessageFormat.format(Bundle.getMessage(
                         "Error2"), new Object[]{transitID}), Bundle.getMessage("ErrorTitle"),
                         JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("Transit '{}' not IDLE, cannot create an Active Train", transitID);
             return null;
         }
         if ((trainID == null) || trainID.equals("")) {
+            log.error("TrainID string not provided, cannot create an Active Train");
             if (showErrorMessages) {
                 JmriJOptionPane.showMessageDialog(frame, Bundle.getMessage("Error3"),
                         Bundle.getMessage("ErrorTitle"), JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("TrainID string not provided, cannot create an Active Train");
             return null;
         }
         if ((tSource != ActiveTrain.ROSTER) && (tSource != ActiveTrain.OPERATIONS)
                 && (tSource != ActiveTrain.USER)) {
+            log.error("Train source is invalid - {} - cannot create an Active Train for '{}'", tSource, trainID);
             if (showErrorMessages) {
                 JmriJOptionPane.showMessageDialog(frame, Bundle.getMessage("Error21"),
                         Bundle.getMessage("ErrorTitle"), JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("Train source is invalid - {} - cannot create an Active Train", tSource);
             return null;
         }
         Block startBlock = InstanceManager.getDefault(jmri.BlockManager.class).getBlock(startBlockName);
         if (startBlock == null) {
+            log.error("Bad startBlockName '{}' when attempting to create an Active Train for '{}'",
+                    startBlockName, trainID);
             if (showErrorMessages) {
                 JmriJOptionPane.showMessageDialog(frame, java.text.MessageFormat.format(Bundle.getMessage(
                         "Error4"), new Object[]{startBlockName}), Bundle.getMessage("ErrorTitle"),
                         JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("Bad startBlockName '{}' when attempting to create an Active Train", startBlockName);
             return null;
         }
         if (isInAllocatedSection(startBlock)) {
+            log.error("Start block '{}' in allocated Section, cannot create an Active Train for '{}'",
+                    startBlock.getDisplayName(USERSYS), trainID);
             if (showErrorMessages && !DispatcherFrame.dispatcherSystemSchedulingInOperation) {
                 JmriJOptionPane.showMessageDialog(frame, java.text.MessageFormat.format(Bundle.getMessage(
                         "Error5"), new Object[]{startBlock.getDisplayName()}), Bundle.getMessage("ErrorTitle"),
                         JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("Start block '{}' in allocated Section, cannot create an Active Train", startBlock.getDisplayName(USERSYS));
             return null;
         }
         if (_HasOccupancyDetection && (!(startBlock.getState() == Block.OCCUPIED))) {
+            log.error("No train in start block '{}', cannot create an Active Train for '{}'",
+                    startBlock.getDisplayName(USERSYS), trainID);
             if (showErrorMessages && !DispatcherFrame.dispatcherSystemSchedulingInOperation) {
                 JmriJOptionPane.showMessageDialog(frame, java.text.MessageFormat.format(Bundle.getMessage(
                         "Error6"), new Object[]{startBlock.getDisplayName()}), Bundle.getMessage("ErrorTitle"),
                         JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("No train in start block '{}', cannot create an Active Train", startBlock.getDisplayName(USERSYS));
             return null;
         }
         if (startBlockSectionSequenceNumber <= 0) {
@@ -1786,51 +1791,56 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
                         Bundle.getMessage("ErrorTitle"), JmriJOptionPane.ERROR_MESSAGE);
             }
         } else if (startBlockSectionSequenceNumber > t.getMaxSequence()) {
+            log.error("Invalid sequence number '{}' when attempting to create an Active Train for '{}'",
+                    startBlockSectionSequenceNumber, trainID);
             if (showErrorMessages) {
                 JmriJOptionPane.showMessageDialog(frame, java.text.MessageFormat.format(Bundle.getMessage(
                         "Error13"), new Object[]{"" + startBlockSectionSequenceNumber}),
                         Bundle.getMessage("ErrorTitle"), JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("Invalid sequence number '{}' when attempting to create an Active Train", startBlockSectionSequenceNumber);
             return null;
         }
         Block endBlock = InstanceManager.getDefault(jmri.BlockManager.class).getBlock(endBlockName);
         if ((endBlock == null) || (!t.containsBlock(endBlock))) {
+            log.error("Bad endBlockName '{}' when attempting to create an Active Train for '{}'",
+                    endBlockName, trainID);
             if (showErrorMessages) {
                 JmriJOptionPane.showMessageDialog(frame, java.text.MessageFormat.format(Bundle.getMessage(
                         "Error7"), new Object[]{endBlockName}), Bundle.getMessage("ErrorTitle"),
                         JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("Bad endBlockName '{}' when attempting to create an Active Train", endBlockName);
             return null;
         }
         if ((endBlockSectionSequenceNumber <= 0) && (t.getBlockCount(endBlock) > 1)) {
             JmriJOptionPane.showMessageDialog(frame, Bundle.getMessage("Error8"),
                     Bundle.getMessage("ErrorTitle"), JmriJOptionPane.ERROR_MESSAGE);
         } else if (endBlockSectionSequenceNumber > t.getMaxSequence()) {
+            log.error("Invalid sequence number '{}' when attempting to create an Active Train for '{}'",
+                    endBlockSectionSequenceNumber, trainID);
             if (showErrorMessages) {
                 JmriJOptionPane.showMessageDialog(frame, java.text.MessageFormat.format(Bundle.getMessage(
                         "Error9"), new Object[]{"" + endBlockSectionSequenceNumber}),
                         Bundle.getMessage("ErrorTitle"), JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("Invalid sequence number '{}' when attempting to create an Active Train", endBlockSectionSequenceNumber);
             return null;
         }
         if ((!reverseAtEnd) && resetWhenDone && (!t.canBeResetWhenDone())) {
+            log.error("Incompatible Transit set up and request to Reset When Done when attempting to create an Active Train for '{}'",
+                    trainID);
             if (showErrorMessages) {
                 JmriJOptionPane.showMessageDialog(frame, java.text.MessageFormat.format(Bundle.getMessage(
                         "Error26"), new Object[]{(t.getDisplayName())}),
                         Bundle.getMessage("ErrorTitle"), JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("Incompatible Transit set up and request to Reset When Done when attempting to create an Active Train");
             return null;
         }
         if (autoRun && ((dccAddress == null) || dccAddress.equals(""))) {
+            log.error("AutoRun requested without a dccAddress when attempting to create an Active Train for '{}'",
+                    trainID);
             if (showErrorMessages) {
                 JmriJOptionPane.showMessageDialog(frame, Bundle.getMessage("Error10"),
                         Bundle.getMessage("ErrorTitle"), JmriJOptionPane.ERROR_MESSAGE);
             }
-            log.error("AutoRun requested without a dccAddress when attempting to create an Active Train");
             return null;
         }
         if (autoRun) {
@@ -1839,17 +1849,17 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
                 //   for automatic running.  First check for layout editor panel
                 if (!_UseConnectivity || (editorManager.getAll(LayoutEditor.class).size() == 0)) {
                     if (showErrorMessages) {
+                        log.error("AutoRun requested without a LayoutEditor panel for connectivity.");
                         JmriJOptionPane.showMessageDialog(frame, Bundle.getMessage("Error33"),
                                 Bundle.getMessage("ErrorTitle"), JmriJOptionPane.ERROR_MESSAGE);
-                        log.error("AutoRun requested without a LayoutEditor panel for connectivity.");
                         return null;
                     }
                 }
                 if (!_HasOccupancyDetection) {
                     if (showErrorMessages) {
+                        log.error("AutoRun requested without occupancy detection.");
                         JmriJOptionPane.showMessageDialog(frame, Bundle.getMessage("Error35"),
                                 Bundle.getMessage("ErrorTitle"), JmriJOptionPane.ERROR_MESSAGE);
-                        log.error("AutoRun requested without occupancy detection.");
                         return null;
                     }
                 }
@@ -2405,10 +2415,7 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
         }
         // check if section is occupied, other than by this train alone
         String onlyThisTrain = checkOccupancy && s.getOccupancy() == Section.OCCUPIED ? onlyThisTrain(at, s) : null;
-        if (onlyThisTrain != null) {
-            log.info("{}: Section {} is allocated, though occupied, as the train itself is all that occupies it ({})",
-                    at.getTrainName(), s.getDisplayName(USERSYS), onlyThisTrain);
-        } else if (checkOccupancy && (s.getOccupancy() == Section.OCCUPIED)) {
+        if (onlyThisTrain == null && checkOccupancy && (s.getOccupancy() == Section.OCCUPIED)) {
             reportIfOwnTail(at, s);
             if (_AutoAllocate) {
                 return null;  // autoAllocate never overrides occupancy
@@ -2454,7 +2461,7 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
             nextSection = ns;
         } else if ((ar.getSectionSeqNumber() != -99) && (at.getNextSectionSeqNumber() == ar.getSectionSeqNumber())
                 && (!((s == at.getEndBlockSection()) && (ar.getSectionSeqNumber() == at.getEndBlockSectionSequenceNumber())))
-                && (!(at.isAllocationReversed() && (ar.getSectionSeqNumber() == 1)))) {
+                && (!(at.isAllocationReversed() && (ar.getSectionSeqNumber() == at.getSequenceNumberComesBackTo())))) {
             // not at either end - determine the next section
             int seqNum = ar.getSectionSeqNumber();
             if (at.isAllocationReversed()) {
@@ -2492,20 +2499,22 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
             }
         } else if (((!at.isAllocationReversed()) && (s == at.getEndBlockSection())
                 && (ar.getSectionSeqNumber() == at.getEndBlockSectionSequenceNumber()))
-                || (at.isAllocationReversed() && (ar.getSectionSeqNumber() == 1))) {
-            // request to allocate the last block in the Transit, or the Transit is reversed and
-            //      has reached the beginning of the Transit--check for automatic restart
+                || (at.isAllocationReversed()
+                        && (ar.getSectionSeqNumber() == at.getSequenceNumberComesBackTo()))) {
+            // request to allocate the last block in the Transit, or the Transit is reversed and has reached
+            //      where the train started in it--check for automatic restart
             if (at.getResetWhenDone()) {
                 if (at.getDelayedRestart() != ActiveTrain.NODELAY) {
                     log.debug("{}: setting allocation to held", at.getTrainName());
                     at.holdAllocation(true);
                 }
-                nextSection = at.getSecondAllocatedSection();
+                nextSectionSeqNo = at.isAllocationReversed() ? at.getSequenceNumberComesBackTo() + 1 : 2;
+                nextSection = nextSectionSeqNo == 2 ? at.getSecondAllocatedSection() : null;
                 if (nextSection == null) {
                     // a train started part way along its Transit has not been given sequence 2 yet
-                    nextSection = chooseSectionAtSequence(at.getTransit().getSectionListBySeq(2), ar, 2);
+                    nextSection = chooseSectionAtSequence(at.getTransit().getSectionListBySeq(nextSectionSeqNo), ar,
+                            nextSectionSeqNo);
                 }
-                nextSectionSeqNo = 2;
                 at.setAllocationReversed(false);
             }
         }
@@ -2661,6 +2670,10 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
         }
 
         as = allocateSection(at, s, ar.getSectionSeqNumber(), nextSection, nextSectionSeqNo, ar.getSectionDirection(), expectedTurnOutStates);
+        if (onlyThisTrain != null) {
+            log.info("{}: Section {} is allocated, though occupied, as the train itself is all that occupies it ({})",
+                    at.getTrainName(), s.getDisplayName(USERSYS), onlyThisTrain);
+        }
         autoTurnouts.getHolds().hold(as, expectedTurnOutStates);
 
         if (intermediateSections.size() > 1 && mastHeldAtSection != s) {
@@ -3297,8 +3310,11 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
                             // The train must have one occupied section.
                             // The train may be sitting in one of its allocated section undetected.
                             if ( foundOne && !hasTrainAnOccupiedSection(as.getActiveTrain())) {
-                                log.warn("[{}]:CheckAutoRelease release section [{}] failed, train has no occupied section",
-                                        as.getActiveTrain().getActiveTrainName(),as.getSectionName());
+                                // an automatic train says so itself, with strict tracking, once it is lost for good
+                                if (as.getActiveTrain().getAutoActiveTrain() == null || !getUseStrictTrainTracking()) {
+                                    log.warn("[{}]:CheckAutoRelease release section [{}] failed, train has no occupied section",
+                                            as.getActiveTrain().getActiveTrainName(),as.getSectionName());
+                                }
                                 foundOne = false;
                             }
 
@@ -3586,6 +3602,12 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
         }
         allocationRequestTableModel.fireTableDataChanged();
         activeTrainsTableModel.fireTableDataChanged();
+        if (_AutoAllocate && !terminatingTrain && !as.getEntered() && as.getActiveTrain().holdAllocation()
+                && as.getActiveTrain().getNextSectionToAllocate() == as.getSection()) {
+            // a Section ahead of the train is released, and the train held so that it isn't allocated it again yet:
+            // ask for it again, for when the train is held no longer
+            requestNextAllocation(as.getActiveTrain());
+        }
         if (_AutoAllocate) {
             queueScanOfAllocationRequests();
         }
@@ -3799,9 +3821,14 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
                     JmriJOptionPane.showMessageDialog(dispatcherFrame, Bundle.getMessage("Error39"),
                             Bundle.getMessage("MessageTitle"), JmriJOptionPane.INFORMATION_MESSAGE);
                 }
+                // neither can work, and what would do so isn't there
                 _AutoAllocate = false;
+                _AutoRelease = false;
                 if (autoAllocateBox != null) {
                     autoAllocateBox.setSelected(_AutoAllocate);
+                }
+                if (autoReleaseBox != null) {
+                    autoReleaseBox.setSelected(_AutoRelease);
                 }
                 return;
             }
@@ -3826,7 +3853,7 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
         _AutoRelease = set;
         stopStartAutoAllocateRelease();
         if (autoReleaseBox != null) {
-            autoReleaseBox.setSelected(_AutoAllocate);
+            autoReleaseBox.setSelected(_AutoRelease);
         }
     }
 
@@ -4249,7 +4276,9 @@ public class DispatcherFrame extends jmri.util.JmriJFrame implements InstanceMan
             case WARRANT:
                 return _KeepOffWarrantTrack;
             case ENTRY_EXIT:
-                return _KeepOffEntryExitRoutes;
+                // not off a route that is set for the train itself
+                return _KeepOffEntryExitRoutes && !(at != null && at.getTrainRecord() != null
+                        && h.isFor(at.getTrainRecord()));
             case MOVING_TRAIN:
                 return _KeepOffTrackAheadOfTrains && !(h.getHolder() instanceof jmri.TrainRecord
                         && isOwnTrain((jmri.TrainRecord) h.getHolder()));
