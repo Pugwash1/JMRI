@@ -42,8 +42,9 @@ import jmri.util.ThreadingUtil;
  * <p>
  * A <em>manual train</em> is a train record that is placed, knows which end is
  * its front, and is not kept to reserved Blocks (so Dispatcher isn't running
- * it automatically): a train placed by dropping its loco marker on a Block and
- * driven with a throttle, for example. A train Dispatcher stops running
+ * it automatically) nor run automatically by a Warrant
+ * ({@link BlockHolders#isRunAutomatically}): a train placed by dropping its
+ * loco marker on a Block and driven with a throttle, for example. A train Dispatcher stops running
  * automatically becomes one at once ({@link TrainRecord#PROPERTY_RESERVED_BLOCKS}),
  * before Dispatcher gives any track it needs to another. One it runs again
  * keeps track ahead that isn't reserved for it until it has had time to stop.
@@ -919,11 +920,17 @@ public class ManualTrainHolds implements BlockHolders.Source, InstanceManagerAut
             Set<Block> before, Set<Block> now) {
         Refused nearest = null;
         Set<Block> seen = new HashSet<>(in);
+        Map<Block, Block> into = new HashMap<>(); // each Block looked at, and the one it is entered from
         while (!way.isEmpty()) {
             Step step = way.poll();
+            Block entered = into.get(step.from);
+            if (entered != null && !step.from.isWayThrough(entered, step.block)) {
+                continue; // on another track there
+            }
             if (!seen.add(step.block)) {
                 continue;
             }
+            into.put(step.block, step.from);
             if (!now.contains(step.block)) { // not the Block ahead, taken already
                 BlockHolders.Holding other = anothers(r, step.block);
                 if (other != null) {
@@ -1134,11 +1141,13 @@ public class ManualTrainHolds implements BlockHolders.Source, InstanceManagerAut
 
     /**
      * @param r a train record
-     * @return true if it is a manual train: placed, and not kept to reserved
-     *         Blocks (so not run automatically by Dispatcher)
+     * @return true if it is a manual train: placed, not kept to reserved
+     *         Blocks (so not run automatically by Dispatcher), and not run
+     *         automatically by another system, such as a Warrant
      */
     static boolean isManual(@Nonnull TrainRecord r) {
-        return !r.isDisposed() && r.isPlaced() && !r.isKeptToReservedBlocks();
+        return !r.isDisposed() && r.isPlaced() && !r.isKeptToReservedBlocks()
+                && !InstanceManager.getDefault(BlockHolders.class).isRunAutomatically(r);
     }
 
     /**
@@ -1350,6 +1359,8 @@ public class ManualTrainHolds implements BlockHolders.Source, InstanceManagerAut
         for (Path p : from.getPaths()) {
             Block b = p.getBlock();
             if (b != null && !except.contains(b) && !set.contains(b)
+                    // it can't go on to a turntable turned away, or off one
+                    && p.mayConditionBeMet(jmri.NamedBean::getState)
                     && set.stream().allMatch(other -> leadsOn(from, other, b))) {
                 found.add(b);
             }
